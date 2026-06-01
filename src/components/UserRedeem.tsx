@@ -1,0 +1,371 @@
+import React, { useState, useEffect } from 'react';
+import { Gift, Sparkles, Copy, Check, Clock, RotateCcw, AlertTriangle, HelpCircle } from 'lucide-react';
+import { supabase, isSupabaseConfigured } from '../utils/supabase';
+import { formatDateTime } from '../utils/helpers';
+
+interface HistoryItem {
+  id: string;
+  name: string;
+  code: string;
+  content: string;
+  usedAt: string;
+}
+
+export const UserRedeem: React.FC = () => {
+  const [code, setCode] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  
+  // 提货成功卡片数据
+  const [result, setResult] = useState<{
+    id: string;
+    name: string;
+    content: string;
+    status: string;
+    usedAt: string;
+  } | null>(null);
+
+  const [copied, setCopied] = useState(false);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+
+  const isConfigured = isSupabaseConfigured();
+
+  // 1. 初始化加载：提取 URL 参数及本地提货历史
+  useEffect(() => {
+    // 读取本地提货历史记录
+    const localHistory = localStorage.getItem('redeemHistory');
+    if (localHistory) {
+      try {
+        setHistory(JSON.parse(localHistory));
+      } catch (e) {
+        console.error('Failed to parse local history', e);
+      }
+    }
+
+    // 捕获 URL 参数 ?code=XY-XXXX-XXXX 进行自动提货
+    const params = new URLSearchParams(window.location.search);
+    const codeParam = params.get('code');
+    if (codeParam) {
+      const cleanCode = codeParam.trim();
+      setCode(cleanCode);
+      // 必须等待一瞬间确保组件挂载完成，再进行提货
+      setTimeout(() => {
+        handleRedeem(cleanCode);
+      }, 500);
+    }
+  }, []);
+
+  // 2. 提货核心处理函数
+  const handleRedeem = async (codeToSubmit: string) => {
+    const targetCode = codeToSubmit.trim();
+    if (!targetCode) {
+      setError('请输入提取码');
+      return;
+    }
+
+    if (!isConfigured) {
+      setError('系统数据库未对接，请联系商家配置！');
+      return;
+    }
+
+    setLoading(true);
+    setError('');
+    setResult(null);
+
+    try {
+      // 使用 Supabase 自定义 RPC 函数原子提货，高安全防刷
+      const { data, error: rpcError } = await supabase!.rpc('redeem_card', {
+        card_code: targetCode
+      });
+
+      if (rpcError) {
+        // 解析特定的 Postgres 自定义异常
+        if (rpcError.message.includes('invalid_code')) {
+          setError('无效的提取码，请检查是否输入正确！');
+        } else {
+          setError(rpcError.message || '提货失败，请稍后重试');
+        }
+        setLoading(false);
+        return;
+      }
+
+      if (data && data.length > 0) {
+        const item = data[0];
+        
+        // 提货结果结构转换
+        const redeemResult = {
+          id: item.id,
+          name: item.name,
+          content: item.content,
+          status: item.status,
+          usedAt: item.used_at
+        };
+        
+        setResult(redeemResult);
+
+        // 存入本地历史记录 (只保存不重复的记录，且保留最新的)
+        updateHistory({
+          id: item.id,
+          name: item.name,
+          code: targetCode,
+          content: item.content,
+          usedAt: item.used_at || new Date().toISOString()
+        });
+
+      } else {
+        setError('未能获取到商品内容，请联系管理员');
+      }
+    } catch (err: any) {
+      console.error(err);
+      setError('提货请求异常，请检查网络连接');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 更新本地提货历史
+  const updateHistory = (newItem: HistoryItem) => {
+    setHistory((prev) => {
+      const filtered = prev.filter((item) => item.code.toUpperCase() !== newItem.code.toUpperCase());
+      const updated = [newItem, ...filtered].slice(0, 10); // 最多只存 10 条
+      localStorage.setItem('redeemHistory', JSON.stringify(updated));
+      return updated;
+    });
+  };
+
+  // 一键复制内容
+  const copyToClipboard = (text: string) => {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  };
+
+  // 从历史记录快速重新查看
+  const loadFromHistory = (item: HistoryItem) => {
+    setCode(item.code);
+    setResult({
+      id: item.id,
+      name: item.name,
+      content: item.content,
+      status: 'used',
+      usedAt: item.usedAt
+    });
+    setError('');
+  };
+
+  // 清空历史记录
+  const clearHistory = () => {
+    if (window.confirm('确定要清空您在当前浏览器中的提货历史记录吗？')) {
+      localStorage.removeItem('redeemHistory');
+      setHistory([]);
+    }
+  };
+
+  return (
+    <div style={{ maxWidth: '600px', width: '100%', margin: '0 auto' }}>
+      
+      {/* 提货输入卡片 */}
+      <div className="glass-card neon-glow" style={{ marginBottom: '2rem' }}>
+        <div style={{ textAlign: 'center', marginBottom: '2rem' }}>
+          <div 
+            style={{ 
+              width: '60px', 
+              height: '60px', 
+              borderRadius: '50%', 
+              background: 'linear-gradient(135deg, rgba(0, 242, 254, 0.2) 0%, rgba(138, 43, 226, 0.2) 100%)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              margin: '0 auto 1rem auto',
+              border: '1px solid rgba(0, 242, 254, 0.2)'
+            }}
+          >
+            <Gift size={26} style={{ color: 'var(--accent-blue)', filter: 'drop-shadow(0 0 5px var(--accent-blue))' }} />
+          </div>
+          <h2 style={{ fontSize: '1.6rem', fontWeight: 700, letterSpacing: '1px' }}>咸鱼自助提货系统</h2>
+          <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginTop: '0.35rem' }}>
+            请输入您购买后获取的提取码，秒级自动发放卡密
+          </p>
+        </div>
+
+        {/* 提示信息 */}
+        {!isConfigured && (
+          <div className="alert alert-error">
+            <AlertTriangle size={18} style={{ flexShrink: 0 }} />
+            <span>⚠️ 数据库未对接！管理员请先进入后台或配置 <code>.env</code> 文件</span>
+          </div>
+        )}
+
+        {error && (
+          <div className="alert alert-error">
+            <AlertTriangle size={18} style={{ flexShrink: 0 }} />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <form onSubmit={(e) => { e.preventDefault(); handleRedeem(code); }}>
+          <div className="form-group" style={{ marginBottom: '1.5rem' }}>
+            <label className="form-label">提取码 / 卡券码</label>
+            <div className="input-wrapper">
+              <Sparkles size={18} className="input-icon" />
+              <input
+                type="text"
+                className="form-input"
+                placeholder="形如 XY-XXXX-XXXX 的提取码"
+                value={code}
+                onChange={(e) => setCode(e.target.value.trim())}
+                disabled={loading}
+                style={{ fontSize: '1.05rem', letterSpacing: '0.5px' }}
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            className="btn-primary"
+            style={{ width: '100%', padding: '1.1rem' }}
+            disabled={loading || !code}
+          >
+            {loading ? (
+              <>
+                <span className="loading-spinner" /> 正在安全验证与发货中...
+              </>
+            ) : (
+              <>立即提货</>
+            )}
+          </button>
+        </form>
+      </div>
+
+      {/* 提货结果卡片 */}
+      {result && (
+        <div className="glass-card result-card">
+          <div className="result-header">
+            <div className="result-title">
+              <Sparkles size={20} className="logo-icon" />
+              <span>提货成功！</span>
+            </div>
+            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+              订单号：{result.id.slice(0, 8)}
+            </div>
+          </div>
+
+          <div style={{ marginBottom: '1.25rem' }}>
+            <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>商品名称：</span>
+            <div style={{ fontSize: '1.2rem', fontWeight: 700, color: '#ffffff', marginTop: '0.25rem' }}>
+              {result.name}
+            </div>
+          </div>
+
+          {result.status === 'used' && (
+            <div className="alert alert-info" style={{ padding: '0.75rem 1rem', fontSize: '0.85rem' }}>
+              <Clock size={16} />
+              <span>该提取码曾于 {formatDateTime(result.usedAt)} 被提取过。已为您重新展示：</span>
+            </div>
+          )}
+
+          <div style={{ marginBottom: '0.5rem' }}>
+            <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>卡密与提货内容：</span>
+          </div>
+
+          <div className="result-content-box">
+            <div className="result-content-text">{result.content}</div>
+            <button
+              onClick={() => copyToClipboard(result.content)}
+              className="copy-hint"
+              style={{
+                border: 'none',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.35rem',
+                padding: '0.4rem 0.75rem',
+                borderRadius: '8px',
+                background: copied ? 'rgba(16, 185, 129, 0.15)' : 'rgba(255, 255, 255, 0.08)',
+                color: copied ? 'var(--accent-green)' : '#ffffff',
+                transition: 'all 0.2s'
+              }}
+            >
+              {copied ? (
+                <>
+                  <Check size={14} /> <span>已复制</span>
+                </>
+              ) : (
+                <>
+                  <Copy size={14} /> <span>复制卡密</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', textAlign: 'center', margin: '0' }}>
+            💡 温馨提示：虚拟物品请及时使用，妥善保管，谨防泄露。
+          </p>
+        </div>
+      )}
+
+      {/* 提货历史记录 */}
+      {history.length > 0 && (
+        <div className="history-section" style={{ margin: '3rem auto 0 auto' }}>
+          <div className="history-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <Clock size={18} style={{ color: 'var(--text-muted)' }} />
+              <span>我的最近提货记录 ({history.length})</span>
+            </div>
+            <button 
+              onClick={clearHistory}
+              style={{ 
+                background: 'transparent', 
+                border: 'none', 
+                color: 'var(--accent-magenta)', 
+                fontSize: '0.8rem', 
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.25rem'
+              }}
+            >
+              <RotateCcw size={12} /> 清除历史
+            </button>
+          </div>
+          
+          <div className="history-list">
+            {history.map((item) => (
+              <div 
+                key={item.code} 
+                className="history-item"
+                onClick={() => loadFromHistory(item)}
+                style={{
+                  borderLeft: code.toUpperCase() === item.code.toUpperCase() ? '3px solid var(--accent-blue)' : '1px solid var(--glass-border)'
+                }}
+              >
+                <div>
+                  <div className="history-name">{item.name}</div>
+                  <div className="history-code">提取码: {item.code}</div>
+                </div>
+                <div style={{ textAlign: 'right', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                  <div>点击查看</div>
+                  <div style={{ fontSize: '0.7rem', marginTop: '0.15rem' }}>{formatDateTime(item.usedAt).split(' ')[0]}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 使用说明 FAQ */}
+      <div className="glass-card" style={{ marginTop: '3rem', padding: '1.5rem' }}>
+        <h3 style={{ fontSize: '1rem', fontWeight: 700, marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <HelpCircle size={18} style={{ color: 'var(--accent-blue)' }} /> 常见提货问题
+        </h3>
+        <ul style={{ paddingLeft: '1.25rem', fontSize: '0.85rem', color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          <li>提货码在哪里？—— 购买后，可在咸鱼聊天对话框或者您的订单详情中复制发货卡券码。</li>
+          <li>提示无效提取码怎么办？—— 请确保复制的提取码没有包含空格或多余符号，建议一键复制。</li>
+          <li>卡密无法使用？—— 提取到的卡密可直接点击“复制卡密”进行使用，如有问题请截屏并及时联系商家。</li>
+        </ul>
+      </div>
+
+    </div>
+  );
+};
