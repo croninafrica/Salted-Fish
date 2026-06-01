@@ -1,73 +1,86 @@
-# React + TypeScript + Vite
+# 咸鱼自助提货系统
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+一个基于 React、TypeScript、Vite 和 Supabase 的自助提货网站，适合虚拟商品、卡密、兑换码、下载链接等自动发货场景。
 
-Currently, two official plugins are available:
+## 功能特点
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- 用户输入提取码后自动领取卡密内容
+- 管理员后台支持单条录入、批量导入、删除、搜索、筛选和 CSV 导出
+- Supabase Auth 管理后台登录
+- Supabase RLS 阻断匿名用户直接访问卡密表
+- 数据库 RPC 原子提货，降低并发重复提取风险
+- 业务请求参数和响应内容通过加密 RPC 通道传输，提高抓包阅读和简单重放难度
+- 支持生成加密提货链接，隐藏 URL 中的明文提取码
 
-## React Compiler
+## 技术栈
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+- React 19
+- TypeScript
+- Vite
+- Supabase
+- lucide-react
 
-## Expanding the ESLint configuration
+## 本地开发
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+安装依赖：
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+npm install
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+复制环境变量模板：
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+cp .env.example .env
 ```
+
+配置 `.env`：
+
+```env
+VITE_SUPABASE_URL=https://your-project-id.supabase.co
+VITE_SUPABASE_ANON_KEY=your-supabase-anon-key
+VITE_PAYLOAD_CRYPTO_SECRET=your-long-random-secret
+```
+
+启动开发服务器：
+
+```bash
+npm run dev
+```
+
+默认访问地址：
+
+```text
+http://127.0.0.1:3000/
+```
+
+后台入口：
+
+```text
+http://127.0.0.1:3000/#/admin
+```
+
+## Supabase 部署
+
+1. 在 Supabase SQL Editor 中执行 `supabase_setup.sql`。
+2. 设置数据库端加密密钥，值必须和前端 `.env` 中的 `VITE_PAYLOAD_CRYPTO_SECRET` 一致：
+
+```sql
+ALTER DATABASE postgres SET app.payload_crypto_secret = 'your-long-random-secret';
+```
+
+3. 在 Supabase Auth 中创建管理员账号，例如 `admin@saltedfish.com`。
+4. 重新部署前端，确保环境变量已生效。
+
+## 常用命令
+
+```bash
+npm run dev
+npm run build
+npm run lint
+npm run preview
+```
+
+## 安全说明
+
+加密 RPC 通道用于提高抓包分析和简单重放的成本，但浏览器端应用无法彻底隐藏前端密钥。生产环境仍应依赖 HTTPS、Supabase Auth、RLS、RPC 权限控制、强随机提取码和数据库端校验共同保障安全。

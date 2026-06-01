@@ -1,25 +1,28 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Database, PlusCircle, Layers, Search, Trash2, Copy, Check, ExternalLink, 
   LogOut, RefreshCw, FileText, Sparkles, Download, ArrowRight 
 } from 'lucide-react';
-import { supabase, isSupabaseConfigured } from '../utils/supabase';
-import { generateExtractionCode, parseBatchInput, formatDateTime, exportToCSV } from '../utils/helpers';
-
-interface CardItem {
-  id: string;
-  name: string;
-  code: string;
-  content: string;
-  status: 'unused' | 'used';
-  created_at: string;
-  used_at: string | null;
-  remarks: string | null;
-}
+import { isSupabaseConfigured } from '../utils/supabase';
+import { generateExtractionCode, parseBatchInput, formatDateTime, exportToCSV, type ParsedCardItem } from '../utils/helpers';
+import {
+  buildEncryptedRedeemQuery,
+  deleteCardSecure,
+  exportCardsSecure,
+  fetchAdminStatsSecure,
+  fetchCardsSecure,
+  insertBatchCardsSecure,
+  insertSingleCardSecure,
+  type CardItem,
+} from '../utils/secureApi';
 
 interface AdminDashboardProps {
   onLogout: () => void;
 }
+
+const getErrorMessage = (err: unknown): string => {
+  return err instanceof Error ? err.message : String(err);
+};
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
   // 选项卡：'list' | 'add'
@@ -56,7 +59,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
   const [batchName, setBatchName] = useState('批量商品');
   const [batchText, setBatchText] = useState('');
   const [batchDelimiter, setBatchDelimiter] = useState('----');
-  const [previewItems, setPreviewItems] = useState<any[]>([]);
+  const previewItems = useMemo<ParsedCardItem[]>(() => {
+    if (!batchText.trim()) {
+      return [];
+    }
+
+    return parseBatchInput(batchText, batchDelimiter, batchName, true).slice(0, 5);
+  }, [batchText, batchDelimiter, batchName]);
 
   // 6. 复制反馈状态
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -86,79 +95,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
   }, [searchQuery]);
 
   // 获取统计数据
-  const fetchStats = async () => {
+  async function fetchStats() {
     try {
-      // 一次性获取所有卡密的 status 和 name，合并为单个 GET 请求
-      // 1. 彻底解决 3 个 HEAD 请求（head: true）被浏览器网络层缓存导致的统计数字滞后、与下方列表数据不同步的问题
-      // 2. 将 3 次数据库查询优化为 1 次，减少 API 消耗并保证数据强一致性
-      // 3. 同时查询 name 可以收集所有历史商品名称，用于下拉框自动完成，极大提高商家录入效率
-      const { data, error } = await supabase!
-        .from('delivery_cards')
-        .select('status, name');
-
-      if (error) throw error;
-
-      const totalNum = data?.length || 0;
-      const unusedNum = data?.filter(item => item.status === 'unused').length || 0;
-      const usedNum = data?.filter(item => item.status === 'used').length || 0;
-      const rate = totalNum > 0 ? Math.round((usedNum / totalNum) * 100) : 0;
+      // 统计和商品名列表通过加密 RPC 一次性返回，避免业务数据走明文表 API。
+      const statsData = await fetchAdminStatsSecure();
 
       setStats({
-        total: totalNum,
-        unused: unusedNum,
-        used: usedNum,
-        redeemRate: rate
+        total: statsData.total,
+        unused: statsData.unused,
+        used: statsData.used,
+        redeemRate: statsData.redeemRate
       });
 
-      // 提取所有不重复的商品名称并去重排序，作为下拉菜单选项
-      if (data) {
-        const uniqueNames = Array.from(new Set(data.map(item => item.name).filter(Boolean))) as string[];
-        setExistingProducts(uniqueNames.sort());
-      }
-    } catch (err: any) {
+      setExistingProducts(statsData.products);
+    } catch (err: unknown) {
       console.error('Error fetching stats:', err);
     }
-  };
+  }
 
   // 获取卡密列表数据
-  const fetchCards = async () => {
+  async function fetchCards() {
     setLoading(true);
     setError('');
     try {
-      let query = supabase!
-        .from('delivery_cards')
-        .select('*', { count: 'exact' });
+      const data = await fetchCardsSecure(currentPage, pageSize, statusFilter, searchQuery);
 
-      // 状态筛选
-      if (statusFilter !== 'all') {
-        query = query.eq('status', statusFilter);
-      }
-
-      // 模糊搜索：支持商品名、提取码、卡密内容、备注
-      if (searchQuery.trim()) {
-        const queryStr = searchQuery.trim();
-        query = query.or(`name.ilike.%${queryStr}%,code.ilike.%${queryStr}%,content.ilike.%${queryStr}%,remarks.ilike.%${queryStr}%`);
-      }
-
-      // 排序与分页
-      const from = (currentPage - 1) * pageSize;
-      const to = from + pageSize - 1;
-
-      const { data, count, error: fetchErr } = await query
-        .order('created_at', { ascending: false })
-        .range(from, to);
-
-      if (fetchErr) throw fetchErr;
-
-      setCards(data as CardItem[] || []);
-      setTotalCount(count || 0);
-    } catch (err: any) {
+      setCards(data.cards || []);
+      setTotalCount(data.totalCount || 0);
+    } catch (err: unknown) {
       console.error(err);
-      setError('获取数据失败: ' + err.message);
+      setError('获取数据失败: ' + getErrorMessage(err));
     } finally {
       setLoading(false);
     }
-  };
+  }
 
   // 生成单个提货码
   const handleGenerateSingleCode = () => {
@@ -179,24 +149,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
     const codeToUse = singleCode.trim() || generateExtractionCode();
 
     try {
-      const { error: insertErr } = await supabase!
-        .from('delivery_cards')
-        .insert([
-          {
-            name: singleName.trim(),
-            code: codeToUse,
-            content: singleContent.trim(),
-            status: 'unused',
-            remarks: singleRemarks.trim() || '手动录入'
-          }
-        ]);
-
-      if (insertErr) {
-        if (insertErr.message.includes('unique_violation') || insertErr.code === '23505') {
-          throw new Error('提取码重复，请重新生成提取码');
-        }
-        throw insertErr;
-      }
+      await insertSingleCardSecure({
+        name: singleName.trim(),
+        code: codeToUse,
+        content: singleContent.trim(),
+        remarks: singleRemarks.trim() || '手动录入'
+      });
 
       setSuccess(`成功添加商品「${singleName}」！提取码为：${codeToUse}`);
       
@@ -209,20 +167,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
       // 刷新数据
       fetchStats();
       fetchCards();
-    } catch (err: any) {
-      setError(err.message || '添加失败');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err) || '添加失败');
     }
   };
-
-  // 批量文本输入改变时自动生成预览
-  useEffect(() => {
-    if (batchText.trim()) {
-      const items = parseBatchInput(batchText, batchDelimiter, batchName, true);
-      setPreviewItems(items.slice(0, 5)); // 仅预览前 5 条
-    } else {
-      setPreviewItems([]);
-    }
-  }, [batchText, batchDelimiter, batchName]);
 
   // 批量添加卡密
   const handleAddBatchCards = async () => {
@@ -243,24 +191,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
 
     setLoading(true);
     try {
-      // 批量插入 Supabase
-      const { error: batchErr } = await supabase!
-        .from('delivery_cards')
-        .insert(
-          items.map(item => ({
-            name: item.name,
-            code: item.code,
-            content: item.content,
-            status: 'unused',
-            remarks: item.remarks
-          }))
-        );
-
-      if (batchErr) throw batchErr;
+      await insertBatchCardsSecure(
+        items.map(item => ({
+          name: item.name,
+          code: item.code,
+          content: item.content,
+          remarks: item.remarks
+        }))
+      );
 
       setSuccess(`成功批量导入 ${items.length} 个卡密！`);
       setBatchText('');
-      setPreviewItems([]);
       
       // 刷新并跳到列表页
       fetchStats();
@@ -269,8 +210,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
         setActiveTab('list');
       }, 1500);
 
-    } catch (err: any) {
-      setError('批量导入失败: ' + err.message);
+    } catch (err: unknown) {
+      setError('批量导入失败: ' + getErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -283,12 +224,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
     }
 
     try {
-      const { error: delErr } = await supabase!
-        .from('delivery_cards')
-        .delete()
-        .eq('id', id);
-
-      if (delErr) throw delErr;
+      await deleteCardSecure(id);
 
       setSuccess('删除成功');
       // 如果当前页只有一条数据且不是第一页，则退回上一页
@@ -298,33 +234,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
         fetchCards();
       }
       fetchStats();
-    } catch (err: any) {
-      setError('删除失败: ' + err.message);
+    } catch (err: unknown) {
+      setError('删除失败: ' + getErrorMessage(err));
     }
   };
 
   // 复制提货链接到剪贴板
-  const copyDirectLink = (code: string, id: string) => {
-    // 动态获取当前域名与协议，拼接完整的提货链接
-    const baseUrl = window.location.origin + window.location.pathname;
-    const directUrl = `${baseUrl}?code=${code}`;
+  const copyDirectLink = async (code: string, id: string) => {
+    try {
+      // 动态获取当前域名与协议，拼接完整的提货链接
+      const baseUrl = window.location.origin + window.location.pathname;
+      const encryptedQuery = await buildEncryptedRedeemQuery(code);
+      const directUrl = `${baseUrl}?${encryptedQuery}`;
 
-    navigator.clipboard.writeText(directUrl).then(() => {
+      await navigator.clipboard.writeText(directUrl);
       setCopiedId(id);
       setTimeout(() => setCopiedId(null), 2000);
-    });
+    } catch (err: unknown) {
+      setError('生成加密提货链接失败: ' + getErrorMessage(err));
+    }
+  };
+
+  const openEncryptedRedeemLink = async (code: string) => {
+    try {
+      const baseUrl = window.location.origin + window.location.pathname;
+      const encryptedQuery = await buildEncryptedRedeemQuery(code);
+      window.open(`${baseUrl}?${encryptedQuery}`, '_blank', 'noreferrer');
+    } catch (err: unknown) {
+      setError('打开加密提货链接失败: ' + getErrorMessage(err));
+    }
   };
 
   // 导出卡密到 CSV 文件
   const handleExport = async () => {
     try {
-      // 获取全部数据
-      const { data, error: expErr } = await supabase!
-        .from('delivery_cards')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (expErr) throw expErr;
+      const { cards: data } = await exportCardsSecure();
 
       if (!data || data.length === 0) {
         alert('没有卡密数据可供导出！');
@@ -349,8 +293,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
       ];
 
       exportToCSV(mappedData, headers, '咸鱼提货卡密明细表');
-    } catch (err: any) {
-      alert('导出失败: ' + err.message);
+    } catch (err: unknown) {
+      alert('导出失败: ' + getErrorMessage(err));
     }
   };
 
@@ -553,15 +497,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
                             </button>
 
                             {/* 外部提货链接预览 */}
-                            <a 
-                              href={`?code=${card.code}`} 
-                              target="_blank" 
-                              rel="noreferrer"
+                            <button
+                              type="button"
+                              onClick={() => openEncryptedRedeemLink(card.code)}
                               className="table-btn"
                               title="预览用户提货页面"
                             >
                               <ExternalLink size={15} />
-                            </a>
+                            </button>
 
                             {/* 删除卡密 */}
                             <button 

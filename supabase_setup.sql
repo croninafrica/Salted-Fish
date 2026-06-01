@@ -29,13 +29,16 @@ ALTER TABLE public.delivery_cards ENABLE ROW LEVEL SECURITY;
 -- 2.1 阻断所有匿名公开角色 (anon) 的直接访问权限
 -- 匿名用户在前端运行 `supabase.from('delivery_cards').select('*')` 会直接遭到拒绝！
 -- 这样黑客即使在控制台拿到您的 anon_key，也绝对无法拖走您的卡密库或恶意篡改、删除数据！
+DROP POLICY IF EXISTS "Block anonymous direct access to cards" ON public.delivery_cards;
 CREATE POLICY "Block anonymous direct access to cards" ON public.delivery_cards
     FOR ALL TO anon USING (false);
 
--- 2.2 仅允许通过 Supabase 认证登录的管理员账号 (authenticated) 对表拥有完整的增删改查 (ALL) 权限
--- 管理员登录后会获得加密的 JWT token，Supabase 会在数据库层校验该 token，安全度达到金融级
-CREATE POLICY "Allow authenticated admins full access" ON public.delivery_cards
-    FOR ALL TO authenticated USING (true) WITH CHECK (true);
+-- 2.2 Business data access is routed through encrypted SECURITY DEFINER RPCs below.
+-- Direct table access stays blocked so captured requests cannot replay plain PostgREST CRUD calls.
+DROP POLICY IF EXISTS "Allow authenticated admins full access" ON public.delivery_cards;
+DROP POLICY IF EXISTS "Block authenticated direct table access" ON public.delivery_cards;
+CREATE POLICY "Block authenticated direct table access" ON public.delivery_cards
+    FOR ALL TO authenticated USING (false) WITH CHECK (false);
 
 -- =========================================================================
 -- 🔒 核心发货策略：高并发原子性防并发提货函数 (SECURITY DEFINER)
@@ -81,3 +84,339 @@ BEGIN
     END IF;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
+
+-- =========================================================================
+-- Encrypted transport RPC layer
+-- =========================================================================
+-- Configure the same secret in Supabase SQL Editor before using these RPCs:
+-- ALTER DATABASE postgres SET app.payload_crypto_secret = 'replace-with-a-long-random-secret';
+-- Then set VITE_PAYLOAD_CRYPTO_SECRET in the frontend .env to the same value.
+
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
+
+CREATE OR REPLACE FUNCTION public.get_payload_crypto_secret()
+RETURNS TEXT AS $$
+DECLARE
+    secret TEXT;
+BEGIN
+    secret := current_setting('app.payload_crypto_secret', true);
+
+    IF secret IS NULL OR length(secret) < 16 THEN
+        RAISE EXCEPTION 'missing_payload_crypto_secret';
+    END IF;
+
+    RETURN secret;
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, extensions;
+
+CREATE OR REPLACE FUNCTION public.encrypt_secure_payload(payload JSONB)
+RETURNS JSONB AS $$
+DECLARE
+    secret TEXT;
+    response_iv BYTEA;
+    ciphertext BYTEA;
+BEGIN
+    secret := public.get_payload_crypto_secret();
+    response_iv := extensions.gen_random_bytes(16);
+    ciphertext := extensions.encrypt_iv(
+        convert_to(payload::TEXT, 'UTF8'),
+        extensions.digest(secret, 'sha256'),
+        response_iv,
+        'aes-cbc/pad:pkcs'
+    );
+
+    RETURN jsonb_build_object(
+        'encrypted_payload', encode(ciphertext, 'base64'),
+        'iv', encode(response_iv, 'base64')
+    );
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions;
+
+CREATE OR REPLACE FUNCTION public.decrypt_secure_payload(encrypted_payload TEXT, iv TEXT)
+RETURNS JSONB AS $$
+DECLARE
+    secret TEXT;
+    plaintext TEXT;
+BEGIN
+    IF encrypted_payload IS NULL OR iv IS NULL THEN
+        RAISE EXCEPTION 'missing_encrypted_payload';
+    END IF;
+
+    secret := public.get_payload_crypto_secret();
+    plaintext := convert_from(
+        extensions.decrypt_iv(
+            decode(regexp_replace(encrypted_payload, '\s', '', 'g'), 'base64'),
+            extensions.digest(secret, 'sha256'),
+            decode(regexp_replace(iv, '\s', '', 'g'), 'base64'),
+            'aes-cbc/pad:pkcs'
+        ),
+        'UTF8'
+    );
+
+    RETURN plaintext::JSONB;
+EXCEPTION WHEN OTHERS THEN
+    RAISE EXCEPTION 'invalid_encrypted_payload';
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions;
+
+CREATE OR REPLACE FUNCTION public.redeem_card_encrypted(encrypted_payload TEXT, iv TEXT)
+RETURNS JSONB AS $$
+DECLARE
+    request_payload JSONB;
+    target_code TEXT;
+    target_card RECORD;
+    redeemed_at TIMESTAMPTZ;
+    response_payload JSONB;
+BEGIN
+    request_payload := public.decrypt_secure_payload(encrypted_payload, iv);
+    target_code := btrim(COALESCE(request_payload->>'card_code', ''));
+
+    IF target_code = '' THEN
+        RETURN public.encrypt_secure_payload(jsonb_build_object('ok', false, 'error', 'invalid_code'));
+    END IF;
+
+    SELECT * INTO target_card
+    FROM public.delivery_cards
+    WHERE code = target_code
+    FOR UPDATE;
+
+    IF target_card IS NULL THEN
+        RETURN public.encrypt_secure_payload(jsonb_build_object('ok', false, 'error', 'invalid_code'));
+    END IF;
+
+    IF target_card.status = 'unused' THEN
+        redeemed_at := NOW();
+
+        UPDATE public.delivery_cards
+        SET status = 'used', used_at = redeemed_at
+        WHERE public.delivery_cards.id = target_card.id;
+
+        response_payload := jsonb_build_object(
+            'ok', true,
+            'data', jsonb_build_object(
+                'id', target_card.id,
+                'name', target_card.name,
+                'content', target_card.content,
+                'status', 'used',
+                'used_at', redeemed_at
+            )
+        );
+    ELSE
+        response_payload := jsonb_build_object(
+            'ok', true,
+            'data', jsonb_build_object(
+                'id', target_card.id,
+                'name', target_card.name,
+                'content', target_card.content,
+                'status', target_card.status,
+                'used_at', target_card.used_at
+            )
+        );
+    END IF;
+
+    RETURN public.encrypt_secure_payload(response_payload);
+EXCEPTION WHEN OTHERS THEN
+    RETURN public.encrypt_secure_payload(jsonb_build_object('ok', false, 'error', SQLERRM));
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions;
+
+CREATE OR REPLACE FUNCTION public.admin_cards_encrypted(encrypted_payload TEXT, iv TEXT)
+RETURNS JSONB AS $$
+DECLARE
+    request_payload JSONB;
+    action_name TEXT;
+    total_count BIGINT := 0;
+    unused_count BIGINT := 0;
+    used_count BIGINT := 0;
+    products_json JSONB := '[]'::JSONB;
+    cards_json JSONB := '[]'::JSONB;
+    page_num INTEGER := 1;
+    page_size_num INTEGER := 10;
+    status_filter TEXT := 'all';
+    search_query TEXT := '';
+    affected_rows INTEGER := 0;
+BEGIN
+    IF COALESCE(auth.role(), '') <> 'authenticated' THEN
+        RETURN public.encrypt_secure_payload(jsonb_build_object('ok', false, 'error', 'unauthorized'));
+    END IF;
+
+    request_payload := public.decrypt_secure_payload(encrypted_payload, iv);
+    action_name := COALESCE(request_payload->>'action', '');
+
+    IF action_name = 'stats' THEN
+        SELECT
+            COUNT(*),
+            COUNT(*) FILTER (WHERE status = 'unused'),
+            COUNT(*) FILTER (WHERE status = 'used')
+        INTO total_count, unused_count, used_count
+        FROM public.delivery_cards;
+
+        SELECT COALESCE(jsonb_agg(product_names.name), '[]'::JSONB)
+        INTO products_json
+        FROM (
+            SELECT DISTINCT name
+            FROM public.delivery_cards
+            WHERE name IS NOT NULL AND btrim(name) <> ''
+            ORDER BY name
+        ) product_names;
+
+        RETURN public.encrypt_secure_payload(jsonb_build_object(
+            'ok', true,
+            'data', jsonb_build_object(
+                'total', total_count,
+                'unused', unused_count,
+                'used', used_count,
+                'redeemRate', CASE WHEN total_count > 0 THEN ROUND((used_count::NUMERIC / total_count::NUMERIC) * 100)::INTEGER ELSE 0 END,
+                'products', products_json
+            )
+        ));
+    END IF;
+
+    IF action_name = 'list' THEN
+        page_num := GREATEST(COALESCE((NULLIF(request_payload->>'page', ''))::INTEGER, 1), 1);
+        page_size_num := LEAST(GREATEST(COALESCE((NULLIF(request_payload->>'page_size', ''))::INTEGER, 10), 1), 100);
+        status_filter := COALESCE(NULLIF(request_payload->>'status_filter', ''), 'all');
+        search_query := btrim(COALESCE(request_payload->>'search_query', ''));
+
+        SELECT COUNT(*)
+        INTO total_count
+        FROM public.delivery_cards card
+        WHERE (status_filter = 'all' OR card.status = status_filter)
+          AND (
+              search_query = ''
+              OR card.name ILIKE '%' || search_query || '%'
+              OR card.code ILIKE '%' || search_query || '%'
+              OR card.content ILIKE '%' || search_query || '%'
+              OR COALESCE(card.remarks, '') ILIKE '%' || search_query || '%'
+          );
+
+        SELECT COALESCE(jsonb_agg(to_jsonb(page_rows)), '[]'::JSONB)
+        INTO cards_json
+        FROM (
+            SELECT card.id, card.name, card.code, card.content, card.status, card.created_at, card.used_at, card.remarks
+            FROM public.delivery_cards card
+            WHERE (status_filter = 'all' OR card.status = status_filter)
+              AND (
+                  search_query = ''
+                  OR card.name ILIKE '%' || search_query || '%'
+                  OR card.code ILIKE '%' || search_query || '%'
+                  OR card.content ILIKE '%' || search_query || '%'
+                  OR COALESCE(card.remarks, '') ILIKE '%' || search_query || '%'
+              )
+            ORDER BY card.created_at DESC
+            OFFSET ((page_num - 1) * page_size_num)
+            LIMIT page_size_num
+        ) page_rows;
+
+        RETURN public.encrypt_secure_payload(jsonb_build_object(
+            'ok', true,
+            'data', jsonb_build_object('cards', cards_json, 'totalCount', total_count)
+        ));
+    END IF;
+
+    IF action_name = 'insert_single' THEN
+        IF COALESCE(btrim(request_payload #>> '{card,name}'), '') = ''
+           OR COALESCE(btrim(request_payload #>> '{card,code}'), '') = ''
+           OR COALESCE(btrim(request_payload #>> '{card,content}'), '') = '' THEN
+            RETURN public.encrypt_secure_payload(jsonb_build_object('ok', false, 'error', 'missing_card_fields'));
+        END IF;
+
+        INSERT INTO public.delivery_cards (name, code, content, status, remarks)
+        VALUES (
+            btrim(request_payload #>> '{card,name}'),
+            btrim(request_payload #>> '{card,code}'),
+            btrim(request_payload #>> '{card,content}'),
+            'unused',
+            NULLIF(btrim(COALESCE(request_payload #>> '{card,remarks}', '')), '')
+        );
+
+        RETURN public.encrypt_secure_payload(jsonb_build_object(
+            'ok', true,
+            'data', jsonb_build_object('inserted', true)
+        ));
+    END IF;
+
+    IF action_name = 'insert_batch' THEN
+        IF COALESCE(jsonb_typeof(request_payload->'cards'), '') <> 'array' THEN
+            RETURN public.encrypt_secure_payload(jsonb_build_object('ok', false, 'error', 'empty_batch'));
+        END IF;
+
+        IF jsonb_array_length(request_payload->'cards') = 0 THEN
+            RETURN public.encrypt_secure_payload(jsonb_build_object('ok', false, 'error', 'empty_batch'));
+        END IF;
+
+        INSERT INTO public.delivery_cards (name, code, content, status, remarks)
+        SELECT
+            btrim(card_item->>'name'),
+            btrim(card_item->>'code'),
+            btrim(card_item->>'content'),
+            'unused',
+            NULLIF(btrim(COALESCE(card_item->>'remarks', '')), '')
+        FROM jsonb_array_elements(request_payload->'cards') card_item
+        WHERE COALESCE(btrim(card_item->>'name'), '') <> ''
+          AND COALESCE(btrim(card_item->>'code'), '') <> ''
+          AND COALESCE(btrim(card_item->>'content'), '') <> '';
+
+        GET DIAGNOSTICS affected_rows = ROW_COUNT;
+
+        RETURN public.encrypt_secure_payload(jsonb_build_object(
+            'ok', true,
+            'data', jsonb_build_object('insertedCount', affected_rows)
+        ));
+    END IF;
+
+    IF action_name = 'delete' THEN
+        DELETE FROM public.delivery_cards
+        WHERE id = (request_payload->>'id')::UUID;
+
+        GET DIAGNOSTICS affected_rows = ROW_COUNT;
+
+        IF affected_rows = 0 THEN
+            RETURN public.encrypt_secure_payload(jsonb_build_object('ok', false, 'error', 'card_not_found'));
+        END IF;
+
+        RETURN public.encrypt_secure_payload(jsonb_build_object(
+            'ok', true,
+            'data', jsonb_build_object('deleted', true)
+        ));
+    END IF;
+
+    IF action_name = 'export' THEN
+        SELECT COALESCE(jsonb_agg(to_jsonb(export_rows)), '[]'::JSONB)
+        INTO cards_json
+        FROM (
+            SELECT card.id, card.name, card.code, card.content, card.status, card.created_at, card.used_at, card.remarks
+            FROM public.delivery_cards card
+            ORDER BY card.created_at DESC
+        ) export_rows;
+
+        RETURN public.encrypt_secure_payload(jsonb_build_object(
+            'ok', true,
+            'data', jsonb_build_object('cards', cards_json)
+        ));
+    END IF;
+
+    RETURN public.encrypt_secure_payload(jsonb_build_object('ok', false, 'error', 'unknown_action'));
+EXCEPTION
+    WHEN unique_violation THEN
+        RETURN public.encrypt_secure_payload(jsonb_build_object('ok', false, 'error', '提取码重复，请重新生成提取码'));
+    WHEN OTHERS THEN
+        RETURN public.encrypt_secure_payload(jsonb_build_object('ok', false, 'error', SQLERRM));
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions, auth;
+
+REVOKE EXECUTE ON FUNCTION public.get_payload_crypto_secret() FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION public.encrypt_secure_payload(JSONB) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION public.decrypt_secure_payload(TEXT, TEXT) FROM PUBLIC;
+
+REVOKE EXECUTE ON FUNCTION public.redeem_card(TEXT) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION public.redeem_card(TEXT) FROM anon;
+GRANT EXECUTE ON FUNCTION public.redeem_card(TEXT) TO authenticated;
+
+REVOKE EXECUTE ON FUNCTION public.redeem_card_encrypted(TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.redeem_card_encrypted(TEXT, TEXT) TO anon;
+GRANT EXECUTE ON FUNCTION public.redeem_card_encrypted(TEXT, TEXT) TO authenticated;
+
+REVOKE EXECUTE ON FUNCTION public.admin_cards_encrypted(TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.admin_cards_encrypted(TEXT, TEXT) TO authenticated;

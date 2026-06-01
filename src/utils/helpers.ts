@@ -52,7 +52,7 @@ export const parseBatchInput = (
     let name = defaultName;
     let content = trimmedLine;
     let code = autoGenerateCode ? generateExtractionCode() : '';
-    let remarks = '批量导入';
+    const remarks = '批量导入';
     
     // 如果包含分隔符，拆分名称与卡密内容
     if (delimiter && trimmedLine.includes(delimiter)) {
@@ -94,7 +94,7 @@ export const formatDateTime = (isoString?: string | null): string => {
     const mm = String(date.getMinutes()).padStart(2, '0');
     const ss = String(date.getSeconds()).padStart(2, '0');
     return `${y}-${m}-${d} ${hh}:${mm}:${ss}`;
-  } catch (e) {
+  } catch {
     return isoString;
   }
 };
@@ -102,7 +102,7 @@ export const formatDateTime = (isoString?: string | null): string => {
 /**
  * 导出数据到 CSV 文件
  */
-export const exportToCSV = (data: any[], headers: { key: string; label: string }[], filename: string) => {
+export const exportToCSV = (data: Record<string, unknown>[], headers: { key: string; label: string }[], filename: string) => {
   // 构建 BOM 以防 Excel 打开中文乱码
   let csvContent = '\uFEFF';
   

@@ -5,29 +5,25 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { supabase } from './utils/supabase';
 import { Fish, Home } from 'lucide-react';
 
+const resolveViewFromLocation = (): 'user' | 'admin' => {
+  const hash = window.location.hash;
+  const params = new URLSearchParams(window.location.search);
+
+  return hash === '#/admin' || params.get('page') === 'admin' ? 'admin' : 'user';
+};
+
 export const App: React.FC = () => {
   // 视图状态：'user' (用户端) | 'admin' (管理端)
-  const [view, setView] = useState<'user' | 'admin'>('user');
+  const [view, setView] = useState<'user' | 'admin'>(() => resolveViewFromLocation());
   const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(false);
 
   // 1. 基于 URL Hash 的极简前端路由系统
   const handleRouting = () => {
-    const hash = window.location.hash;
-    const params = new URLSearchParams(window.location.search);
-    
-    // 如果 Hash 为 #/admin，或者参数包含 page=admin，则进入管理后台
-    if (hash === '#/admin' || params.get('page') === 'admin') {
-      setView('admin');
-    } else {
-      setView('user');
-    }
+    setView(resolveViewFromLocation());
   };
 
   // 监听路由变化
   useEffect(() => {
-    // 初始化路由检查
-    handleRouting();
-
     // 监听 hash 变化
     window.addEventListener('hashchange', handleRouting);
     return () => {

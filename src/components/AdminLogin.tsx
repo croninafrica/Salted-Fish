@@ -6,6 +6,10 @@ interface AdminLoginProps {
   onLoginSuccess: () => void;
 }
 
+const getErrorMessage = (err: unknown): string => {
+  return err instanceof Error ? err.message : String(err);
+};
+
 export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess }) => {
   const [email, setEmail] = useState('admin@saltedfish.com');
   const [password, setPassword] = useState('');
@@ -55,8 +59,8 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess }) => {
         sessionStorage.setItem('isAdminAuthenticated', 'true');
         onLoginSuccess();
       }
-    } catch (err: any) {
-      setError(err.message || '登录异常，请稍后重试');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err) || '登录异常，请稍后重试');
     } finally {
       setLoading(false);
     }

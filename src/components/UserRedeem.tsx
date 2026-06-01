@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Gift, Sparkles, Copy, Check, Clock, RotateCcw, AlertTriangle, HelpCircle } from 'lucide-react';
-import { supabase, isSupabaseConfigured } from '../utils/supabase';
+import { isSupabaseConfigured } from '../utils/supabase';
 import { formatDateTime } from '../utils/helpers';
+import { readEncryptedRedeemCode, redeemCardSecure } from '../utils/secureApi';
 
 interface HistoryItem {
   id: string;
@@ -10,6 +11,25 @@ interface HistoryItem {
   content: string;
   usedAt: string;
 }
+
+const getErrorMessage = (err: unknown): string => {
+  return err instanceof Error ? err.message : String(err);
+};
+
+const readStoredHistory = (): HistoryItem[] => {
+  const localHistory = localStorage.getItem('redeemHistory');
+
+  if (!localHistory) {
+    return [];
+  }
+
+  try {
+    return JSON.parse(localHistory) as HistoryItem[];
+  } catch (err) {
+    console.error('Failed to parse local history', err);
+    return [];
+  }
+};
 
 export const UserRedeem: React.FC = () => {
   const [code, setCode] = useState('');
@@ -26,37 +46,37 @@ export const UserRedeem: React.FC = () => {
   } | null>(null);
 
   const [copied, setCopied] = useState(false);
-  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [history, setHistory] = useState<HistoryItem[]>(readStoredHistory);
 
   const isConfigured = isSupabaseConfigured();
 
   // 1. 初始化加载：提取 URL 参数及本地提货历史
   useEffect(() => {
-    // 读取本地提货历史记录
-    const localHistory = localStorage.getItem('redeemHistory');
-    if (localHistory) {
-      try {
-        setHistory(JSON.parse(localHistory));
-      } catch (e) {
-        console.error('Failed to parse local history', e);
-      }
-    }
+    const loadInitialCode = async () => {
+      const params = new URLSearchParams(window.location.search);
+      let codeParam = await readEncryptedRedeemCode(params);
 
-    // 捕获 URL 参数 ?code=XY-XXXX-XXXX 进行自动提货
-    const params = new URLSearchParams(window.location.search);
-    const codeParam = params.get('code');
-    if (codeParam) {
-      const cleanCode = codeParam.trim();
-      setCode(cleanCode);
-      // 必须等待一瞬间确保组件挂载完成，再进行提货
-      setTimeout(() => {
-        handleRedeem(cleanCode);
-      }, 500);
-    }
+      if (!codeParam) {
+        codeParam = params.get('code');
+      }
+
+      if (codeParam) {
+        const cleanCode = codeParam.trim();
+        setCode(cleanCode);
+        // 必须等待一瞬间确保组件挂载完成，再进行提货
+        setTimeout(() => {
+          handleRedeem(cleanCode);
+        }, 500);
+      }
+    };
+
+    loadInitialCode().catch((err: unknown) => {
+      setError('提货链接解密失败: ' + getErrorMessage(err));
+    });
   }, []);
 
   // 2. 提货核心处理函数
-  const handleRedeem = async (codeToSubmit: string) => {
+  async function handleRedeem(codeToSubmit: string) {
     const targetCode = codeToSubmit.trim();
     if (!targetCode) {
       setError('请输入提取码');
@@ -73,65 +93,49 @@ export const UserRedeem: React.FC = () => {
     setResult(null);
 
     try {
-      // 使用 Supabase 自定义 RPC 函数原子提货，高安全防刷
-      const { data, error: rpcError } = await supabase!.rpc('redeem_card', {
-        card_code: targetCode
+      const item = await redeemCardSecure(targetCode);
+
+      // 提货结果结构转换
+      const redeemResult = {
+        id: item.id,
+        name: item.name,
+        content: item.content,
+        status: item.status,
+        usedAt: item.used_at
+      };
+
+      setResult(redeemResult);
+
+      // 存入本地历史记录 (只保存不重复的记录，且保留最新的)
+      updateHistory({
+        id: item.id,
+        name: item.name,
+        code: targetCode,
+        content: item.content,
+        usedAt: item.used_at || new Date().toISOString()
       });
-
-      if (rpcError) {
-        // 解析特定的 Postgres 自定义异常
-        if (rpcError.message.includes('invalid_code')) {
-          setError('无效的提取码，请检查是否输入正确！');
-        } else {
-          setError(rpcError.message || '提货失败，请稍后重试');
-        }
-        setLoading(false);
-        return;
-      }
-
-      if (data && data.length > 0) {
-        const item = data[0];
-        
-        // 提货结果结构转换
-        const redeemResult = {
-          id: item.id,
-          name: item.name,
-          content: item.content,
-          status: item.status,
-          usedAt: item.used_at
-        };
-        
-        setResult(redeemResult);
-
-        // 存入本地历史记录 (只保存不重复的记录，且保留最新的)
-        updateHistory({
-          id: item.id,
-          name: item.name,
-          code: targetCode,
-          content: item.content,
-          usedAt: item.used_at || new Date().toISOString()
-        });
-
-      } else {
-        setError('未能获取到商品内容，请联系管理员');
-      }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      setError('提货请求异常，请检查网络连接');
+      const message = getErrorMessage(err);
+      if (message.includes('invalid_code')) {
+        setError('无效的提取码，请检查是否输入正确！');
+      } else {
+        setError(message || '提货请求异常，请检查网络连接');
+      }
     } finally {
       setLoading(false);
     }
-  };
+  }
 
   // 更新本地提货历史
-  const updateHistory = (newItem: HistoryItem) => {
+  function updateHistory(newItem: HistoryItem) {
     setHistory((prev) => {
       const filtered = prev.filter((item) => item.code.toUpperCase() !== newItem.code.toUpperCase());
       const updated = [newItem, ...filtered].slice(0, 10); // 最多只存 10 条
       localStorage.setItem('redeemHistory', JSON.stringify(updated));
       return updated;
     });
-  };
+  }
 
   // 一键复制内容
   const copyToClipboard = (text: string) => {
