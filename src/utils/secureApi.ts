@@ -16,6 +16,8 @@ export interface CardItem {
   created_at: string;
   used_at: string | null;
   remarks: string | null;
+  xianyu_order_no?: string | null;
+  plati_order_no?: string | null;
 }
 
 export interface AdminStats {
@@ -53,6 +55,46 @@ interface RedeemUrlPayload {
   code?: string;
   card_code?: string;
 }
+
+export const getErrorMessage = (err: unknown): string => {
+  if (err instanceof Error) {
+    return err.message;
+  }
+
+  if (err && typeof err === 'object') {
+    const errorLike = err as {
+      message?: unknown;
+      details?: unknown;
+      hint?: unknown;
+      code?: unknown;
+      error?: unknown;
+      description?: unknown;
+    };
+
+    const parts = [
+      errorLike.message,
+      errorLike.details,
+      errorLike.hint,
+      errorLike.code ? `code: ${String(errorLike.code)}` : undefined,
+      errorLike.error,
+      errorLike.description,
+    ]
+      .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
+      .map((part) => part.trim());
+
+    if (parts.length > 0) {
+      return parts.join(' | ');
+    }
+
+    try {
+      return JSON.stringify(err);
+    } catch {
+      return Object.prototype.toString.call(err);
+    }
+  }
+
+  return String(err);
+};
 
 const normalizeRpcEnvelope = (data: unknown): EncryptedEnvelope => {
   const value = Array.isArray(data) ? data[0] : data;
@@ -127,6 +169,8 @@ export const insertSingleCardSecure = (card: {
   code: string;
   content: string;
   remarks: string;
+  xianyu_order_no: string;
+  plati_order_no: string;
 }): Promise<{ inserted: boolean }> => {
   return callEncryptedRpc<{ inserted: boolean }>('admin_cards_encrypted', {
     action: 'insert_single',

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Gift, Sparkles, Copy, Check, Clock, RotateCcw, AlertTriangle, HelpCircle } from 'lucide-react';
 import { isSupabaseConfigured } from '../utils/supabase';
 import { formatDateTime } from '../utils/helpers';
-import { readEncryptedRedeemCode, redeemCardSecure } from '../utils/secureApi';
+import { getErrorMessage, readEncryptedRedeemCode, redeemCardSecure } from '../utils/secureApi';
 
 interface HistoryItem {
   id: string;
@@ -11,10 +11,6 @@ interface HistoryItem {
   content: string;
   usedAt: string;
 }
-
-const getErrorMessage = (err: unknown): string => {
-  return err instanceof Error ? err.message : String(err);
-};
 
 const readStoredHistory = (): HistoryItem[] => {
   const localHistory = localStorage.getItem('redeemHistory');
@@ -297,7 +293,7 @@ export const UserRedeem: React.FC = () => {
                 </>
               ) : (
                 <>
-                  <Copy size={14} /> <span>复制卡密</span>
+                  <Copy size={14} /> <span>复制</span>
                 </>
               )}
             </button>
@@ -350,7 +346,7 @@ export const UserRedeem: React.FC = () => {
                 </div>
                 <div style={{ textAlign: 'right', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
                   <div>点击查看</div>
-                  <div style={{ fontSize: '0.7rem', marginTop: '0.15rem' }}>{formatDateTime(item.usedAt).split(' ')[0]}</div>
+                  <div style={{ fontSize: '0.7rem', marginTop: '0.15rem' }}>{formatDateTime(item.usedAt)}</div>
                 </div>
               </div>
             ))}

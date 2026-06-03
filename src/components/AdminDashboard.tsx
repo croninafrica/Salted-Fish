@@ -1,17 +1,16 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Database, PlusCircle, Layers, Search, Trash2, Copy, Check, ExternalLink, 
-  LogOut, RefreshCw, FileText, Sparkles, Download, ArrowRight 
+  LogOut, RefreshCw, FileText, Sparkles, Download
 } from 'lucide-react';
 import { isSupabaseConfigured } from '../utils/supabase';
-import { generateExtractionCode, parseBatchInput, formatDateTime, exportToCSV, type ParsedCardItem } from '../utils/helpers';
+import { generateExtractionCode, formatDateTime, exportToCSV } from '../utils/helpers';
 import {
   buildEncryptedRedeemQuery,
   deleteCardSecure,
   exportCardsSecure,
   fetchAdminStatsSecure,
   fetchCardsSecure,
-  insertBatchCardsSecure,
   insertSingleCardSecure,
   type CardItem,
 } from '../utils/secureApi';
@@ -54,18 +53,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
   const [singleCode, setSingleCode] = useState('');
   const [singleContent, setSingleContent] = useState('');
   const [singleRemarks, setSingleRemarks] = useState('');
-
-  // 5. 批量添加表单状态
-  const [batchName, setBatchName] = useState('批量商品');
-  const [batchText, setBatchText] = useState('');
-  const [batchDelimiter, setBatchDelimiter] = useState('----');
-  const previewItems = useMemo<ParsedCardItem[]>(() => {
-    if (!batchText.trim()) {
-      return [];
-    }
-
-    return parseBatchInput(batchText, batchDelimiter, batchName, true).slice(0, 5);
-  }, [batchText, batchDelimiter, batchName]);
+  const [singleXianyuOrderNo, setSingleXianyuOrderNo] = useState('');
+  const [singlePlatiOrderNo, setSinglePlatiOrderNo] = useState('');
 
   // 6. 复制反馈状态
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -153,7 +142,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
         name: singleName.trim(),
         code: codeToUse,
         content: singleContent.trim(),
-        remarks: singleRemarks.trim() || '手动录入'
+        remarks: singleRemarks.trim() || '手动录入',
+        xianyu_order_no: singleXianyuOrderNo.trim(),
+        plati_order_no: singlePlatiOrderNo.trim()
       });
 
       setSuccess(`成功添加商品「${singleName}」！提取码为：${codeToUse}`);
@@ -163,57 +154,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
       setSingleCode('');
       setSingleContent('');
       setSingleRemarks('');
+      setSingleXianyuOrderNo('');
+      setSinglePlatiOrderNo('');
       
       // 刷新数据
       fetchStats();
       fetchCards();
     } catch (err: unknown) {
       setError(getErrorMessage(err) || '添加失败');
-    }
-  };
-
-  // 批量添加卡密
-  const handleAddBatchCards = async () => {
-    setError('');
-    setSuccess('');
-
-    if (!batchText.trim()) {
-      setError('请先在文本框中粘贴批量数据');
-      return;
-    }
-
-    const items = parseBatchInput(batchText, batchDelimiter, batchName, true);
-    
-    if (items.length === 0) {
-      setError('未解析到任何有效的卡密数据');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      await insertBatchCardsSecure(
-        items.map(item => ({
-          name: item.name,
-          code: item.code,
-          content: item.content,
-          remarks: item.remarks
-        }))
-      );
-
-      setSuccess(`成功批量导入 ${items.length} 个卡密！`);
-      setBatchText('');
-      
-      // 刷新并跳到列表页
-      fetchStats();
-      fetchCards();
-      setTimeout(() => {
-        setActiveTab('list');
-      }, 1500);
-
-    } catch (err: unknown) {
-      setError('批量导入失败: ' + getErrorMessage(err));
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -287,6 +235,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
         { key: 'code', label: '提取码' },
         { key: 'content', label: '卡密内容' },
         { key: 'status', label: '提货状态 (unused/used)' },
+        { key: 'xianyu_order_no', label: '咸鱼单号' },
+        { key: 'plati_order_no', label: 'plati单号' },
         { key: 'created_at', label: '导入时间' },
         { key: 'used_at', label: '提取时间' },
         { key: 'remarks', label: '备注' }
@@ -377,7 +327,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
           onClick={() => setActiveTab('add')}
           className={`tab-btn ${activeTab === 'add' ? 'active' : ''}`}
         >
-          卡密手动/批量录入
+          卡密手动录入
         </button>
       </div>
 
@@ -455,12 +405,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
                 <table>
                   <thead>
                     <tr>
-                      <th style={{ width: '18%' }}>商品名称</th>
-                      <th style={{ width: '18%' }}>提取码</th>
-                      <th style={{ width: '22%' }}>卡密与发货内容</th>
-                      <th style={{ width: '12%', textAlign: 'center' }}>提取状态</th>
-                      <th style={{ width: '15%' }}>提取时间</th>
-                      <th style={{ width: '15%', textAlign: 'center' }}>操作</th>
+                      <th style={{ width: '15%' }}>商品名称</th>
+                      <th style={{ width: '15%' }}>提取码</th>
+                      <th style={{ width: '20%' }}>卡密与发货内容</th>
+                      <th style={{ width: '18%' }}>关联单号</th>
+                      <th style={{ width: '10%', textAlign: 'center' }}>提取状态</th>
+                      <th style={{ width: '12%' }}>提取时间</th>
+                      <th style={{ width: '10%', textAlign: 'center' }}>操作</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -472,6 +423,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
                         </td>
                         <td style={{ maxWidth: '200px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           <span title={card.content}>{card.content}</span>
+                        </td>
+                        <td>
+                          {card.xianyu_order_no && (
+                            <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                              咸鱼: <code style={{ color: 'var(--accent-green)' }}>{card.xianyu_order_no}</code>
+                            </div>
+                          )}
+                          {card.plati_order_no && (
+                            <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.15rem' }}>
+                              Plati: <code style={{ color: 'var(--accent-purple)' }}>{card.plati_order_no}</code>
+                            </div>
+                          )}
+                          {!card.xianyu_order_no && !card.plati_order_no && <span style={{ color: 'var(--text-muted)' }}>-</span>}
                         </td>
                         <td style={{ textAlign: 'center' }}>
                           <span className={`badge badge-${card.status}`}>
@@ -553,9 +517,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
 
       {/* ======= 2. 卡密单条/批量录入页面 ======= */}
       {activeTab === 'add' && (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '2rem', alignItems: 'start' }}>
+        <div style={{ maxWidth: '600px', margin: '0 auto' }}>
           
-          {/* 左侧：单条快速录入 */}
+          {/* 单条快速录入 */}
           <div className="glass-card">
             <h3 style={{ fontSize: '1.15rem', fontWeight: 700, marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               <PlusCircle size={20} style={{ color: 'var(--accent-blue)' }} /> 单条商品卡密录入
@@ -628,6 +592,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
                 />
               </div>
 
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+                <div className="form-group">
+                  <label className="form-label">咸鱼单号 (选填)</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    placeholder="如：234567890123"
+                    value={singleXianyuOrderNo}
+                    onChange={(e) => setSingleXianyuOrderNo(e.target.value.trim())}
+                    style={{ paddingLeft: '1.25rem' }}
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">plati单号 (选填)</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    placeholder="如：9876543210"
+                    value={singlePlatiOrderNo}
+                    onChange={(e) => setSinglePlatiOrderNo(e.target.value.trim())}
+                    style={{ paddingLeft: '1.25rem' }}
+                  />
+                </div>
+              </div>
+
               <div className="form-group">
                 <label className="form-label">内部备注 (选填)</label>
                 <input
@@ -644,106 +634,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
                 确认添加卡密
               </button>
             </form>
-          </div>
-
-          {/* 右侧：批量秒级秒导入 */}
-          <div className="glass-card">
-            <h3 style={{ fontSize: '1.15rem', fontWeight: 700, marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <Layers size={20} style={{ color: 'var(--accent-purple)' }} /> 批量文本卡密导入
-            </h3>
-
-            <div className="form-group">
-              <label className="form-label">基础商品名称 (支持下拉选择或直接输入)</label>
-              <input
-                type="text"
-                className="form-input"
-                placeholder="默认批量导入名称，可双击下拉选择或直接输入"
-                value={batchName}
-                onChange={(e) => setBatchName(e.target.value)}
-                style={{ paddingLeft: '1.25rem' }}
-                list="batch-product-names"
-                autoComplete="off"
-              />
-              <datalist id="batch-product-names">
-                {existingProducts.length > 0 ? (
-                  existingProducts.map(name => (
-                    <option key={name} value={name} />
-                  ))
-                ) : (
-                  <>
-                    <option value="youtube 12个月" />
-                    <option value="youtube 3个月" />
-                  </>
-                )}
-              </datalist>
-            </div>
-
-            <div className="form-group">
-              <label className="form-label">自定义数据分隔符</label>
-              <input
-                type="text"
-                className="form-input"
-                placeholder="如 ----"
-                value={batchDelimiter}
-                onChange={(e) => setBatchDelimiter(e.target.value)}
-                style={{ paddingLeft: '1.25rem' }}
-              />
-            </div>
-
-            <div className="form-group">
-              <label className="form-label">粘贴卡密文本数据 *</label>
-              <textarea
-                className="form-input"
-                placeholder={`支持粘贴以下两种格式（每一行作为一个独立卡密商品导入）：
-格式 1 (带自定义分隔符)：
-商品名称1----卡密内容123456
-商品名称2----卡密内容789012
-
-格式 2 (仅粘贴卡密，使用上述基础商品名称)：
-卡密内容AAAAAA
-卡密内容BBBBBB`}
-                value={batchText}
-                onChange={(e) => setBatchText(e.target.value)}
-                style={{ minHeight: '160px' }}
-              />
-            </div>
-
-            {/* 批量预览辅助区域 */}
-            {previewItems.length > 0 && (
-              <div 
-                style={{ 
-                  background: 'rgba(255,255,255,0.02)', 
-                  border: '1px solid var(--glass-border)', 
-                  borderRadius: '12px', 
-                  padding: '1rem', 
-                  marginBottom: '1.5rem' 
-                }}
-              >
-                <div style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '0.5rem', display: 'flex', justifyContent: 'space-between' }}>
-                  <span>📋 导入解析预览（前 {previewItems.length} 条）</span>
-                  <span style={{ color: 'var(--accent-blue)' }}>共解析 {batchText.split('\n').filter(l => l.trim()).length} 项</span>
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '150px', overflowY: 'auto' }}>
-                  {previewItems.map((item, index) => (
-                    <div key={index} style={{ fontSize: '0.8rem', display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid rgba(255,255,255,0.03)', paddingBottom: '0.25rem' }}>
-                      <span style={{ color: '#fff', maxWidth: '40%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.name}</span>
-                      <span style={{ color: 'var(--text-muted)' }}><ArrowRight size={12} style={{ display: 'inline', margin: '0 2px' }} /></span>
-                      <span style={{ color: 'var(--accent-blue)', fontFamily: 'monospace' }}>{item.code}</span>
-                      <span style={{ color: 'var(--text-secondary)', maxWidth: '45%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.content}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <button 
-              onClick={handleAddBatchCards}
-              className="btn-primary" 
-              style={{ width: '100%', background: 'linear-gradient(135deg, var(--accent-purple) 0%, var(--accent-magenta) 100%)', boxShadow: '0 10px 20px -10px rgba(138, 43, 226, 0.5)' }}
-              disabled={loading || !batchText.trim()}
-            >
-              {loading ? '批量安全写入中...' : `一键解析并批量生成 ${batchText.split('\n').filter(l => l.trim()).length || 0} 个提货码`}
-            </button>
           </div>
 
         </div>

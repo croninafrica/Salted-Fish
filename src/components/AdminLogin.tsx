@@ -1,14 +1,11 @@
 import React, { useState } from 'react';
 import { Lock, Eye, EyeOff, ShieldAlert, Database, Mail } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '../utils/supabase';
+import { getErrorMessage } from '../utils/secureApi';
 
 interface AdminLoginProps {
   onLoginSuccess: () => void;
 }
-
-const getErrorMessage = (err: unknown): string => {
-  return err instanceof Error ? err.message : String(err);
-};
 
 export const AdminLogin: React.FC<AdminLoginProps> = ({ onLoginSuccess }) => {
   const [email, setEmail] = useState('admin@saltedfish.com');

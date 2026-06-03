@@ -13,8 +13,22 @@ CREATE TABLE IF NOT EXISTS public.delivery_cards (
     status TEXT DEFAULT 'unused' CHECK (status IN ('unused', 'used')), -- 状态：unused（未提取）, used（已提取）
     created_at TIMESTAMPTZ DEFAULT NOW(),
     used_at TIMESTAMPTZ,                        -- 提取时间
-    remarks TEXT                                -- 管理员备注（不对公开端用户展示）
+    remarks TEXT,                               -- 管理员备注（不对公开端用户展示）
+    xianyu_order_no TEXT,                       -- 咸鱼单号
+    plati_order_no TEXT                         -- plati单号
 );
+
+-- Migration safety for databases that already had an older delivery_cards table.
+-- CREATE TABLE IF NOT EXISTS does not add columns to an existing table.
+ALTER TABLE public.delivery_cards ADD COLUMN IF NOT EXISTS name TEXT;
+ALTER TABLE public.delivery_cards ADD COLUMN IF NOT EXISTS code TEXT;
+ALTER TABLE public.delivery_cards ADD COLUMN IF NOT EXISTS content TEXT;
+ALTER TABLE public.delivery_cards ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'unused';
+ALTER TABLE public.delivery_cards ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+ALTER TABLE public.delivery_cards ADD COLUMN IF NOT EXISTS used_at TIMESTAMPTZ;
+ALTER TABLE public.delivery_cards ADD COLUMN IF NOT EXISTS remarks TEXT;
+ALTER TABLE public.delivery_cards ADD COLUMN IF NOT EXISTS xianyu_order_no TEXT;
+ALTER TABLE public.delivery_cards ADD COLUMN IF NOT EXISTS plati_order_no TEXT;
 
 -- 创建高效率索引：防止在高负载查询下，因全表扫描消耗过多数据库 CPU 资源导致拒绝服务 (DoS)
 CREATE INDEX IF NOT EXISTS idx_delivery_cards_code ON public.delivery_cards(code);
@@ -289,12 +303,14 @@ BEGIN
               OR card.code ILIKE '%' || search_query || '%'
               OR card.content ILIKE '%' || search_query || '%'
               OR COALESCE(card.remarks, '') ILIKE '%' || search_query || '%'
+              OR COALESCE(card.xianyu_order_no, '') ILIKE '%' || search_query || '%'
+              OR COALESCE(card.plati_order_no, '') ILIKE '%' || search_query || '%'
           );
 
         SELECT COALESCE(jsonb_agg(to_jsonb(page_rows)), '[]'::JSONB)
         INTO cards_json
         FROM (
-            SELECT card.id, card.name, card.code, card.content, card.status, card.created_at, card.used_at, card.remarks
+            SELECT card.id, card.name, card.code, card.content, card.status, card.created_at, card.used_at, card.remarks, card.xianyu_order_no, card.plati_order_no
             FROM public.delivery_cards card
             WHERE (status_filter = 'all' OR card.status = status_filter)
               AND (
@@ -303,6 +319,8 @@ BEGIN
                   OR card.code ILIKE '%' || search_query || '%'
                   OR card.content ILIKE '%' || search_query || '%'
                   OR COALESCE(card.remarks, '') ILIKE '%' || search_query || '%'
+                  OR COALESCE(card.xianyu_order_no, '') ILIKE '%' || search_query || '%'
+                  OR COALESCE(card.plati_order_no, '') ILIKE '%' || search_query || '%'
               )
             ORDER BY card.created_at DESC
             OFFSET ((page_num - 1) * page_size_num)
@@ -322,13 +340,15 @@ BEGIN
             RETURN public.encrypt_secure_payload(jsonb_build_object('ok', false, 'error', 'missing_card_fields'));
         END IF;
 
-        INSERT INTO public.delivery_cards (name, code, content, status, remarks)
+        INSERT INTO public.delivery_cards (name, code, content, status, remarks, xianyu_order_no, plati_order_no)
         VALUES (
             btrim(request_payload #>> '{card,name}'),
             btrim(request_payload #>> '{card,code}'),
             btrim(request_payload #>> '{card,content}'),
             'unused',
-            NULLIF(btrim(COALESCE(request_payload #>> '{card,remarks}', '')), '')
+            NULLIF(btrim(COALESCE(request_payload #>> '{card,remarks}', '')), ''),
+            NULLIF(btrim(COALESCE(request_payload #>> '{card,xianyu_order_no}', '')), ''),
+            NULLIF(btrim(COALESCE(request_payload #>> '{card,plati_order_no}', '')), '')
         );
 
         RETURN public.encrypt_secure_payload(jsonb_build_object(
@@ -386,7 +406,7 @@ BEGIN
         SELECT COALESCE(jsonb_agg(to_jsonb(export_rows)), '[]'::JSONB)
         INTO cards_json
         FROM (
-            SELECT card.id, card.name, card.code, card.content, card.status, card.created_at, card.used_at, card.remarks
+            SELECT card.id, card.name, card.code, card.content, card.status, card.created_at, card.used_at, card.remarks, card.xianyu_order_no, card.plati_order_no
             FROM public.delivery_cards card
             ORDER BY card.created_at DESC
         ) export_rows;
