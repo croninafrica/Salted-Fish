@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Database, PlusCircle, Layers, Search, Trash2, Copy, Check, ExternalLink, 
-  LogOut, RefreshCw, FileText, Sparkles, Download
+  LogOut, RefreshCw, FileText, Sparkles, Download, X
 } from 'lucide-react';
 import { isSupabaseConfigured } from '../utils/supabase';
 import { generateExtractionCode, formatDateTime, exportToCSV } from '../utils/helpers';
@@ -30,6 +30,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [selectedCard, setSelectedCard] = useState<CardItem | null>(null);
+  const [modalDirectUrl, setModalDirectUrl] = useState<string>('');
+  const [copiedModalContent, setCopiedModalContent] = useState(false);
+  const [copiedModalLink, setCopiedModalLink] = useState(false);
+  const [copiedModalCode, setCopiedModalCode] = useState(false);
 
   // 1. 数据统计状态
   const [stats, setStats] = useState({
@@ -82,6 +87,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
     }, 450);
     return () => clearTimeout(delayDebounce);
   }, [searchQuery]);
+
+  // 监听选中卡密，切换或打开模态框时自动异步计算生成提货直达加密链接
+  useEffect(() => {
+    if (selectedCard) {
+      const getUrl = async () => {
+        try {
+          const baseUrl = window.location.origin + window.location.pathname;
+          const encryptedQuery = await buildEncryptedRedeemQuery(selectedCard.code);
+          setModalDirectUrl(`${baseUrl}?${encryptedQuery}`);
+        } catch (err) {
+          console.error(err);
+          setModalDirectUrl('');
+        }
+      };
+      getUrl();
+    } else {
+      setModalDirectUrl('');
+      setCopiedModalContent(false);
+      setCopiedModalLink(false);
+      setCopiedModalCode(false);
+    }
+  }, [selectedCard]);
 
   // 获取统计数据
   async function fetchStats() {
@@ -416,7 +443,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
                   </thead>
                   <tbody>
                     {cards.map((card) => (
-                      <tr key={card.id}>
+                      <tr 
+                        key={card.id}
+                        onDoubleClick={() => setSelectedCard(card)}
+                        style={{ cursor: 'pointer' }}
+                        title="双击以查看单个卡密的详细信息"
+                      >
                         <td style={{ fontWeight: 600 }}>{card.name}</td>
                         <td>
                           <code style={{ color: 'var(--accent-blue)', fontFamily: 'monospace', fontWeight: 600 }}>{card.code}</code>
@@ -636,6 +668,165 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
             </form>
           </div>
 
+        </div>
+      )}
+
+      {/* ======= 3. 卡密详情模态框 (双击查看) ======= */}
+      {selectedCard && (
+        <div className="modal-overlay" onClick={() => setSelectedCard(null)}>
+          <div className="modal-container" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>
+                <FileText size={18} /> 卡密详细信息
+              </h3>
+              <button className="modal-close-btn" onClick={() => setSelectedCard(null)} title="关闭">
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <div className="detail-row">
+                <div className="detail-label">商品名称</div>
+                <div className="detail-value" style={{ fontWeight: 600 }}>{selectedCard.name}</div>
+              </div>
+              <div className="detail-row">
+                <div className="detail-label">提取码</div>
+                <div className="detail-value">
+                  <div className="detail-copy-wrapper">
+                    <code style={{ color: 'var(--accent-blue)', fontFamily: 'monospace', fontWeight: 600, fontSize: '1.05rem' }}>{selectedCard.code}</code>
+                    <button 
+                      className="detail-btn-action"
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(selectedCard.code);
+                        setCopiedModalCode(true);
+                        setTimeout(() => setCopiedModalCode(false), 2000);
+                      }}
+                      title="复制提取码"
+                    >
+                      {copiedModalCode ? (
+                        <Check size={14} style={{ color: 'var(--accent-green)' }} />
+                      ) : (
+                        <Copy size={14} />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div className="detail-row">
+                <div className="detail-label">发货卡密内容</div>
+                <div className="detail-value">
+                  <div className="detail-value-box">
+                    {selectedCard.content}
+                    <button 
+                      className="detail-btn-action"
+                      style={{ position: 'absolute', right: '0.5rem', top: '0.5rem' }}
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(selectedCard.content);
+                        setCopiedModalContent(true);
+                        setTimeout(() => setCopiedModalContent(false), 2000);
+                      }}
+                      title="复制卡密内容"
+                    >
+                      {copiedModalContent ? (
+                        <Check size={14} style={{ color: 'var(--accent-green)' }} />
+                      ) : (
+                        <Copy size={14} />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div className="detail-row">
+                <div className="detail-label">提货状态</div>
+                <div className="detail-value">
+                  <span className={`badge badge-${selectedCard.status}`}>
+                    {selectedCard.status === 'unused' ? '未使用 (可提取)' : '已提取'}
+                  </span>
+                </div>
+              </div>
+              <div className="detail-row">
+                <div className="detail-label">导入时间</div>
+                <div className="detail-value">{formatDateTime(selectedCard.created_at)}</div>
+              </div>
+              {selectedCard.used_at && (
+                <div className="detail-row">
+                  <div className="detail-label">提取时间</div>
+                  <div className="detail-value">{formatDateTime(selectedCard.used_at)}</div>
+                </div>
+              )}
+              {selectedCard.xianyu_order_no && (
+                <div className="detail-row">
+                  <div className="detail-label">咸鱼单号</div>
+                  <div className="detail-value">
+                    <code style={{ color: 'var(--accent-green)', fontFamily: 'monospace' }}>{selectedCard.xianyu_order_no}</code>
+                  </div>
+                </div>
+              )}
+              {selectedCard.plati_order_no && (
+                <div className="detail-row">
+                  <div className="detail-label">Plati单号</div>
+                  <div className="detail-value">
+                    <code style={{ color: 'var(--accent-purple)', fontFamily: 'monospace' }}>{selectedCard.plati_order_no}</code>
+                  </div>
+                </div>
+              )}
+              {selectedCard.remarks && (
+                <div className="detail-row">
+                  <div className="detail-label">内部备注</div>
+                  <div className="detail-value">{selectedCard.remarks}</div>
+                </div>
+              )}
+              {modalDirectUrl && (
+                <div className="detail-row">
+                  <div className="detail-label">直达提货链接</div>
+                  <div className="detail-value">
+                    <div className="detail-copy-wrapper" style={{ flexWrap: 'wrap' }}>
+                      <span 
+                        style={{ 
+                          fontSize: '0.8rem', 
+                          color: 'var(--text-secondary)', 
+                          background: 'rgba(255,255,255,0.03)', 
+                          padding: '0.25rem 0.5rem', 
+                          borderRadius: '4px',
+                          maxWidth: '220px',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          display: 'inline-block'
+                        }}
+                        title={modalDirectUrl}
+                      >
+                        {modalDirectUrl}
+                      </span>
+                      <div style={{ display: 'flex', gap: '0.25rem' }}>
+                        <button 
+                          className="detail-btn-action"
+                          onClick={async () => {
+                            await navigator.clipboard.writeText(modalDirectUrl);
+                            setCopiedModalLink(true);
+                            setTimeout(() => setCopiedModalLink(false), 2000);
+                          }}
+                          title="复制加密直提链接"
+                        >
+                          {copiedModalLink ? (
+                            <Check size={14} style={{ color: 'var(--accent-green)' }} />
+                          ) : (
+                            <Copy size={14} />
+                          )}
+                        </button>
+                        <button 
+                          className="detail-btn-action"
+                          onClick={() => window.open(modalDirectUrl, '_blank', 'noreferrer')}
+                          title="在新窗口打开提货页面"
+                        >
+                          <ExternalLink size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>
