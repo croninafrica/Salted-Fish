@@ -1,9 +1,11 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
+import { cloudflare } from "@cloudflare/vite-plugin";
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), cloudflare()],
   server: {
     // 强制使用 IPv4 本地环回地址，避开 Windows 下 IPv6 (::1) 的监听权限限制 (EACCES)
     host: '127.0.0.1',
