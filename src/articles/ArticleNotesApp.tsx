@@ -17,7 +17,19 @@ export const ArticleNotesApp: React.FC = () => {
   const [theme, setTheme] = useState<'light' | 'dark'>('dark');
 
   useEffect(() => {
-    // 1. Get initial session
+    // 1. Initialize theme
+    const savedTheme = localStorage.getItem('theme') as 'light' | 'dark' | null;
+    const systemPrefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const initialTheme = savedTheme || (systemPrefersDark ? 'dark' : 'light');
+    setTheme(initialTheme);
+
+    // 2. Safe check for supabase client
+    if (!supabase) {
+      setLoading(false);
+      return;
+    }
+
+    // 3. Get initial session
     const getInitialSession = async () => {
       try {
         const { data: { session: initialSession } } = await supabase.auth.getSession();
@@ -31,17 +43,11 @@ export const ArticleNotesApp: React.FC = () => {
 
     getInitialSession();
 
-    // 2. Listen for auth state changes
+    // 4. Listen for auth state changes
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, newSession) => {
       setSession(newSession);
       setLoading(false);
     });
-
-    // 3. Initialize theme
-    const savedTheme = localStorage.getItem('theme') as 'light' | 'dark' | null;
-    const systemPrefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    const initialTheme = savedTheme || (systemPrefersDark ? 'dark' : 'light');
-    setTheme(initialTheme);
 
     return () => {
       subscription.unsubscribe();
