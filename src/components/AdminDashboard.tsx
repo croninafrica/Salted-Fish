@@ -4,6 +4,7 @@ import {
   LogOut, RefreshCw, FileText, Sparkles, Download, X
 } from 'lucide-react';
 import { isSupabaseConfigured } from '../utils/supabase';
+import { useModal } from './ModalContext';
 import { generateExtractionCode, formatDateTime, exportToCSV } from '../utils/helpers';
 import {
   buildEncryptedRedeemQuery,
@@ -24,6 +25,7 @@ const getErrorMessage = (err: unknown): string => {
 };
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
+  const { showAlert, showConfirm } = useModal();
   // 选项卡：'list' | 'add'
   const [activeTab, setActiveTab] = useState<'list' | 'add'>('list');
   const [cards, setCards] = useState<CardItem[]>([]);
@@ -193,25 +195,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
   };
 
   // 删除卡密
-  const handleDeleteCard = async (id: string, name: string) => {
-    if (!window.confirm(`确定要彻底删除商品「${name}」对应的卡密及记录吗？`)) {
-      return;
-    }
+  const handleDeleteCard = (id: string, name: string) => {
+    showConfirm(`确定要彻底删除商品「${name}」对应的卡密及记录吗？`, async () => {
+      try {
+        await deleteCardSecure(id);
 
-    try {
-      await deleteCardSecure(id);
-
-      setSuccess('删除成功');
-      // 如果当前页只有一条数据且不是第一页，则退回上一页
-      if (cards.length === 1 && currentPage > 1) {
-        setCurrentPage(currentPage - 1);
-      } else {
-        fetchCards();
+        setSuccess('删除成功');
+        // 如果当前页只有一条数据且不是第一页，则退回上一页
+        if (cards.length === 1 && currentPage > 1) {
+          setCurrentPage(currentPage - 1);
+        } else {
+          fetchCards();
+        }
+        fetchStats();
+      } catch (err: unknown) {
+        setError('删除失败: ' + getErrorMessage(err));
       }
-      fetchStats();
-    } catch (err: unknown) {
-      setError('删除失败: ' + getErrorMessage(err));
-    }
+    });
   };
 
   // 复制提货链接到剪贴板
@@ -246,7 +246,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
       const { cards: data } = await exportCardsSecure();
 
       if (!data || data.length === 0) {
-        alert('没有卡密数据可供导出！');
+        showAlert('没有卡密数据可供导出！');
         return;
       }
 
@@ -271,7 +271,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
 
       exportToCSV(mappedData, headers, '咸鱼提货卡密明细表');
     } catch (err: unknown) {
-      alert('导出失败: ' + getErrorMessage(err));
+      showAlert('导出失败: ' + getErrorMessage(err));
     }
   };
 

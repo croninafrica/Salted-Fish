@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Gift, Sparkles, Copy, Check, Clock, RotateCcw, AlertTriangle, HelpCircle } from 'lucide-react';
 import { isSupabaseConfigured } from '../utils/supabase';
+import { useModal } from './ModalContext';
 import { formatDateTime } from '../utils/helpers';
 import { getErrorMessage, readEncryptedRedeemCode, redeemCardSecure } from '../utils/secureApi';
 
@@ -28,6 +29,7 @@ const readStoredHistory = (): HistoryItem[] => {
 };
 
 export const UserRedeem: React.FC = () => {
+  const { showConfirm } = useModal();
   const [code, setCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -156,10 +158,10 @@ export const UserRedeem: React.FC = () => {
 
   // 清空历史记录
   const clearHistory = () => {
-    if (window.confirm('确定要清空您在当前浏览器中的提货历史记录吗？')) {
+    showConfirm('确定要清空您在当前浏览器中的提货历史记录吗？', () => {
       localStorage.removeItem('redeemHistory');
       setHistory([]);
-    }
+    });
   };
 
   return (
