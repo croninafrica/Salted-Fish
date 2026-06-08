@@ -80,6 +80,7 @@ export const ArticleView: React.FC = () => {
       return;
     }
 
+    let authorized = false;
     if (slug) {
       const authTime = sessionStorage.getItem(`article_auth_${slug}`);
       if (authTime) {
@@ -87,12 +88,17 @@ export const ArticleView: React.FC = () => {
         const now = Date.now();
         // 30 minutes = 30 * 60 * 1000 = 1,800,000 ms
         if (now - parsedTime < 1800000) {
-          setIsAuthorized(true);
+          authorized = true;
         } else {
           sessionStorage.removeItem(`article_auth_${slug}`);
         }
       }
     }
+    setIsAuthorized(authorized);
+    
+    // Also reset code inputs and error prompts when changing articles
+    setCodeInput('');
+    setCodeError(null);
   }, [isAdmin, slug]);
 
   const handleVerifyCode = (e: React.FormEvent) => {
