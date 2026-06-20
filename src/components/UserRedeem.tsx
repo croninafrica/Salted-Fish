@@ -13,6 +13,23 @@ interface HistoryItem {
   usedAt: string;
 }
 
+type GoogleServiceStatus = 'checking' | 'available' | 'unavailable';
+
+const DEFAULT_GOOGLE_SERVICE_TEST_URLS = [
+  'https://serviceactivation.google.com/subscription/entitle/AQCpiIHGWBUCzjWQ4w6uDaX-3kCaWKPuj4haDkxCg-NkVSNX1z4ytaeZomF4dJ4fMhxgUqC4LOX2OAlFoZwG-rkCKJK6KVsrO7tLZ44hI00tstrnucYyIyP1u8U=',
+  'https://accounts.google.com/v3/signin/identifier?continue=https%3A%2F%2Fserviceactivation.google.com%2Fsubscription%2Fentitle%2FAQCpiIHXuhBrv47zYah5SYAIXBSV_ftKzsYmJ6SGb8_y8v5YchQ8oLdkIrKh8qvOVfz_L1Om2kzvvAxicsLioJPYFvo3GX1qP5jvqVCTr3Z3wxTZzzWEXwgey04%3D&dsh=S-1960910481%3A1781871873595892&followup=https%3A%2F%2Fserviceactivation.google.com%2Fsubscription%2Fentitle%2FAQCpiIHXuhBrv47zYah5SYAIXBSV_ftKzsYmJ6SGb8_y8v5YchQ8oLdkIrKh8qvOVfz_L1Om2kzvvAxicsLioJPYFvo3GX1qP5jvqVCTr3Z3wxTZzzWEXwgey04%3D&passive=1209600&flowName=GlifWebSignIn&flowEntry=ServiceLogin&ifkv=AcDsRvwo7JCDtMHfTsVqS3OixJu7Mynu4e7PPDvsnWgRYJnw2mTJR4ZGVD9D55g6kgDgon1P5jSm2g'
+];
+const configuredGoogleServiceTestUrls =
+  import.meta.env.VITE_GOOGLE_SERVICE_TEST_URLS?.split(',')
+    .map((url: string) => url.trim())
+    .filter(Boolean) || [];
+const GOOGLE_SERVICE_TEST_URLS =
+  configuredGoogleServiceTestUrls.length > 0
+    ? configuredGoogleServiceTestUrls
+    : DEFAULT_GOOGLE_SERVICE_TEST_URLS;
+const GOOGLE_SERVICE_TIMEOUT_MS = 5000;
+const CONTENT_URL_PATTERN = /https?:\/\/[^\s<>"']+/g;
+
 const readStoredHistory = (): HistoryItem[] => {
   const localHistory = localStorage.getItem('redeemHistory');
 
@@ -28,11 +45,79 @@ const readStoredHistory = (): HistoryItem[] => {
   }
 };
 
+const checkSingleGoogleServiceUrl = async (url: string): Promise<boolean> => {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => {
+    controller.abort();
+  }, GOOGLE_SERVICE_TIMEOUT_MS);
+
+  try {
+    const testUrl = new URL(url);
+    testUrl.searchParams.set('_t', Date.now().toString());
+
+    await fetch(testUrl.toString(), {
+      cache: 'no-store',
+      mode: 'no-cors',
+      signal: controller.signal
+    });
+    return true;
+  } catch (err) {
+    console.info('Google service access check failed:', err);
+    return false;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+};
+
+const checkGoogleServiceAccess = async (): Promise<boolean> => {
+  const results = await Promise.allSettled(
+    GOOGLE_SERVICE_TEST_URLS.map((url: string) => checkSingleGoogleServiceUrl(url))
+  );
+
+  return results.every((result) => result.status === 'fulfilled' && result.value);
+};
+
+const renderRedeemContent = (content: string): React.ReactNode => {
+  const parts: React.ReactNode[] = [];
+  let lastIndex = 0;
+
+  for (const match of content.matchAll(CONTENT_URL_PATTERN)) {
+    const url = match[0];
+    const startIndex = match.index ?? 0;
+
+    if (startIndex > lastIndex) {
+      parts.push(content.slice(lastIndex, startIndex));
+    }
+
+    parts.push(
+      <a
+        key={`${url}-${startIndex}`}
+        className="result-content-link"
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        {url}
+      </a>
+    );
+
+    lastIndex = startIndex + url.length;
+  }
+
+  if (lastIndex < content.length) {
+    parts.push(content.slice(lastIndex));
+  }
+
+  return parts.length > 0 ? parts : content;
+};
+
 export const UserRedeem: React.FC = () => {
   const { showConfirm } = useModal();
   const [code, setCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [googleServiceStatus, setGoogleServiceStatus] =
+    useState<GoogleServiceStatus>('checking');
   
   // 提货成功卡片数据
   const [result, setResult] = useState<{
@@ -47,6 +132,22 @@ export const UserRedeem: React.FC = () => {
   const [history, setHistory] = useState<HistoryItem[]>(readStoredHistory);
 
   const isConfigured = isSupabaseConfigured();
+
+  useEffect(() => {
+    let isMounted = true;
+
+    checkGoogleServiceAccess().then((canAccessGoogleService) => {
+      if (!isMounted) {
+        return;
+      }
+
+      setGoogleServiceStatus(canAccessGoogleService ? 'available' : 'unavailable');
+    });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   // 1. 初始化加载：提取 URL 参数及本地提货历史
   useEffect(() => {
@@ -192,6 +293,27 @@ export const UserRedeem: React.FC = () => {
         </div>
 
         {/* 提示信息 */}
+        {googleServiceStatus === 'checking' && (
+          <div className="alert alert-info">
+            <Clock size={18} style={{ flexShrink: 0 }} />
+            <span>正在检测当前网络是否可以访问 Google 激活链接...</span>
+          </div>
+        )}
+
+        {googleServiceStatus === 'available' && (
+          <div className="alert alert-success">
+            <Check size={18} style={{ flexShrink: 0 }} />
+            <span>当前网络可以访问 Google 激活链接。</span>
+          </div>
+        )}
+
+        {googleServiceStatus === 'unavailable' && (
+          <div className="alert alert-error">
+            <AlertTriangle size={18} style={{ flexShrink: 0 }} />
+            <span>当前网络暂时无法访问 Google 激活链接，请切换网络或代理后再试。</span>
+          </div>
+        )}
+
         {!isConfigured && (
           <div className="alert alert-error">
             <AlertTriangle size={18} style={{ flexShrink: 0 }} />
@@ -269,10 +391,13 @@ export const UserRedeem: React.FC = () => {
 
           <div style={{ marginBottom: '0.5rem' }}>
             <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>卡密与提货内容：</span>
+            <div style={{ fontSize: '0.85rem', color: 'var(--accent-blue)', marginTop: '0.35rem' }}>
+              请点击下面链接跳转然后激活
+            </div>
           </div>
 
           <div className="result-content-box">
-            <div className="result-content-text">{result.content}</div>
+            <div className="result-content-text">{renderRedeemContent(result.content)}</div>
             <button
               onClick={() => copyToClipboard(result.content)}
               className="copy-hint"

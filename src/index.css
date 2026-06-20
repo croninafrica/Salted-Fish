@@ -470,6 +470,19 @@ textarea.form-input {
   letter-spacing: 0.5px;
 }
 
+.result-content-link {
+  color: #38bdf8;
+  text-decoration: underline;
+  text-decoration-color: rgba(56, 189, 248, 0.45);
+  text-underline-offset: 3px;
+  transition: var(--transition-smooth);
+}
+
+.result-content-link:hover {
+  color: var(--accent-blue);
+  text-decoration-color: var(--accent-blue);
+}
+
 .copy-hint {
   position: absolute;
   top: 0.5rem;
@@ -936,6 +949,10 @@ footer a:hover {
   word-break: break-all;
   white-space: pre-wrap;
   position: relative;
+}
+
+.detail-value-box-with-action {
+  padding-right: 3rem;
 }
 
 .detail-copy-wrapper {

@@ -24,6 +24,42 @@ const getErrorMessage = (err: unknown): string => {
   return err instanceof Error ? err.message : String(err);
 };
 
+const CONTENT_URL_PATTERN = /https?:\/\/[^\s<>"']+/g;
+
+const renderLinkedContent = (content: string): React.ReactNode => {
+  const parts: React.ReactNode[] = [];
+  let lastIndex = 0;
+
+  for (const match of content.matchAll(CONTENT_URL_PATTERN)) {
+    const url = match[0];
+    const startIndex = match.index ?? 0;
+
+    if (startIndex > lastIndex) {
+      parts.push(content.slice(lastIndex, startIndex));
+    }
+
+    parts.push(
+      <a
+        key={`${url}-${startIndex}`}
+        className="result-content-link"
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        {url}
+      </a>
+    );
+
+    lastIndex = startIndex + url.length;
+  }
+
+  if (lastIndex < content.length) {
+    parts.push(content.slice(lastIndex));
+  }
+
+  return parts.length > 0 ? parts : content;
+};
+
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
   const { showAlert, showConfirm } = useModal();
   // 选项卡：'list' | 'add'
@@ -714,8 +750,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout }) => {
               <div className="detail-row">
                 <div className="detail-label">发货卡密内容</div>
                 <div className="detail-value">
-                  <div className="detail-value-box">
-                    {selectedCard.content}
+                  <div className="detail-value-box detail-value-box-with-action">
+                    {renderLinkedContent(selectedCard.content)}
                     <button 
                       className="detail-btn-action"
                       style={{ position: 'absolute', right: '0.5rem', top: '0.5rem' }}
