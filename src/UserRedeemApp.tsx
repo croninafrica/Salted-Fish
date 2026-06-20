@@ -69,15 +69,8 @@ export const UserRedeemApp: React.FC = () => {
               <Home size={16} /> 返回提货大厅
             </button>
           ) : (
-            /* 用户端界面：加入返回空间首页按钮，与提示文本并排 */
+            /* 用户端界面：提示文本 */
             <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-              <button 
-                onClick={() => { navigate('/'); }} 
-                className="nav-btn"
-                style={{ padding: '0.4rem 0.8rem', background: 'rgba(255, 255, 255, 0.04)', borderRadius: '8px' }}
-              >
-                <Home size={14} /> 返回空间首页
-              </button>
               <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', fontWeight: 500 }}>
                 24小时自动发货
               </div>
