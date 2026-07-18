@@ -111,6 +111,9 @@ const renderRedeemContent = (content: string): React.ReactNode => {
   return parts.length > 0 ? parts : content;
 };
 
+const GOOGLE_NETWORK_BLOCK_MESSAGE =
+  '当前网络暂时无法访问 Google 激活链接，即使提取码正确也无法提货，请切换网络或代理后再试。';
+
 export const UserRedeem: React.FC = () => {
   const { showConfirm } = useModal();
   const [code, setCode] = useState('');
@@ -118,6 +121,7 @@ export const UserRedeem: React.FC = () => {
   const [error, setError] = useState('');
   const [googleServiceStatus, setGoogleServiceStatus] =
     useState<GoogleServiceStatus>('checking');
+  const [pendingAutoRedeemCode, setPendingAutoRedeemCode] = useState<string | null>(null);
   
   // 提货成功卡片数据
   const [result, setResult] = useState<{
@@ -132,16 +136,30 @@ export const UserRedeem: React.FC = () => {
   const [history, setHistory] = useState<HistoryItem[]>(readStoredHistory);
 
   const isConfigured = isSupabaseConfigured();
+  const canRedeemWithNetwork = googleServiceStatus === 'available';
+
+  // 检测当前网络是否可访问 Google 激活链接
+  const verifyGoogleServiceAccess = async (options?: { silent?: boolean }): Promise<boolean> => {
+    if (!options?.silent) {
+      setGoogleServiceStatus('checking');
+    }
+
+    const canAccessGoogleService = await checkGoogleServiceAccess();
+    setGoogleServiceStatus(canAccessGoogleService ? 'available' : 'unavailable');
+    return canAccessGoogleService;
+  };
 
   useEffect(() => {
     let isMounted = true;
 
-    checkGoogleServiceAccess().then((canAccessGoogleService) => {
+    verifyGoogleServiceAccess({ silent: true }).then((canAccessGoogleService) => {
       if (!isMounted) {
         return;
       }
 
-      setGoogleServiceStatus(canAccessGoogleService ? 'available' : 'unavailable');
+      if (!canAccessGoogleService) {
+        setError(GOOGLE_NETWORK_BLOCK_MESSAGE);
+      }
     });
 
     return () => {
@@ -150,6 +168,7 @@ export const UserRedeem: React.FC = () => {
   }, []);
 
   // 1. 初始化加载：提取 URL 参数及本地提货历史
+  // 仅预填提取码；真正提货必须等 Google 网络检测通过后再执行
   useEffect(() => {
     const loadInitialCode = async () => {
       const params = new URLSearchParams(window.location.search);
@@ -162,10 +181,7 @@ export const UserRedeem: React.FC = () => {
       if (codeParam) {
         const cleanCode = codeParam.trim();
         setCode(cleanCode);
-        // 必须等待一瞬间确保组件挂载完成，再进行提货
-        setTimeout(() => {
-          handleRedeem(cleanCode);
-        }, 500);
+        setPendingAutoRedeemCode(cleanCode);
       }
     };
 
@@ -174,8 +190,23 @@ export const UserRedeem: React.FC = () => {
     });
   }, []);
 
+  // URL 自动提货：仅在网络可访问 Google 时才执行
+  useEffect(() => {
+    if (!pendingAutoRedeemCode || googleServiceStatus !== 'available') {
+      return;
+    }
+
+    const autoCode = pendingAutoRedeemCode;
+    setPendingAutoRedeemCode(null);
+    void handleRedeem(autoCode, { skipNetworkRecheck: true });
+  }, [pendingAutoRedeemCode, googleServiceStatus]);
+
   // 2. 提货核心处理函数
-  async function handleRedeem(codeToSubmit: string) {
+  // skipNetworkRecheck: 刚检测通过时跳过二次检测（如自动提货）
+  async function handleRedeem(
+    codeToSubmit: string,
+    options?: { skipNetworkRecheck?: boolean }
+  ) {
     const targetCode = codeToSubmit.trim();
     if (!targetCode) {
       setError('请输入提取码');
@@ -192,6 +223,18 @@ export const UserRedeem: React.FC = () => {
     setResult(null);
 
     try {
+      // 硬门槛：网络无法访问 Google 激活链接时，一律禁止提货（无论提取码是否正确）
+      if (!options?.skipNetworkRecheck) {
+        const canAccessGoogleService = await verifyGoogleServiceAccess();
+        if (!canAccessGoogleService) {
+          setError(GOOGLE_NETWORK_BLOCK_MESSAGE);
+          return;
+        }
+      } else if (googleServiceStatus !== 'available') {
+        setError(GOOGLE_NETWORK_BLOCK_MESSAGE);
+        return;
+      }
+
       const item = await redeemCardSecure(targetCode);
 
       // 提货结果结构转换
@@ -310,7 +353,7 @@ export const UserRedeem: React.FC = () => {
         {googleServiceStatus === 'unavailable' && (
           <div className="alert alert-error">
             <AlertTriangle size={18} style={{ flexShrink: 0 }} />
-            <span>当前网络暂时无法访问 Google 激活链接，请切换网络或代理后再试。</span>
+            <span>{GOOGLE_NETWORK_BLOCK_MESSAGE}</span>
           </div>
         )}
 
@@ -321,14 +364,14 @@ export const UserRedeem: React.FC = () => {
           </div>
         )}
 
-        {error && (
+        {error && error !== GOOGLE_NETWORK_BLOCK_MESSAGE && (
           <div className="alert alert-error">
             <AlertTriangle size={18} style={{ flexShrink: 0 }} />
             <span>{error}</span>
           </div>
         )}
 
-        <form onSubmit={(e) => { e.preventDefault(); handleRedeem(code); }}>
+        <form onSubmit={(e) => { e.preventDefault(); void handleRedeem(code); }}>
           <div className="form-group" style={{ marginBottom: '1.5rem' }}>
             <label className="form-label">提取码 / 卡券码</label>
             <div className="input-wrapper">
@@ -349,16 +392,45 @@ export const UserRedeem: React.FC = () => {
             type="submit"
             className="btn-primary"
             style={{ width: '100%', padding: '1.1rem' }}
-            disabled={loading || !code}
+            disabled={loading || !code || !canRedeemWithNetwork}
           >
             {loading ? (
               <>
                 <span className="loading-spinner" /> 正在安全验证与发货中...
               </>
+            ) : googleServiceStatus === 'checking' ? (
+              <>正在检测网络，请稍候...</>
+            ) : googleServiceStatus === 'unavailable' ? (
+              <>网络不可用，无法提货</>
             ) : (
               <>立即提货</>
             )}
           </button>
+
+          {googleServiceStatus === 'unavailable' && (
+            <button
+              type="button"
+              className="btn-primary"
+              style={{
+                width: '100%',
+                padding: '0.9rem',
+                marginTop: '0.75rem',
+                background: 'transparent',
+                border: '1px solid rgba(0, 242, 254, 0.35)',
+                color: 'var(--accent-blue)'
+              }}
+              disabled={loading}
+              onClick={async () => {
+                setError('');
+                const canAccess = await verifyGoogleServiceAccess();
+                if (!canAccess) {
+                  setError(GOOGLE_NETWORK_BLOCK_MESSAGE);
+                }
+              }}
+            >
+              <RotateCcw size={16} /> 重新检测网络
+            </button>
+          )}
         </form>
       </div>
 
@@ -489,6 +561,7 @@ export const UserRedeem: React.FC = () => {
         <ul style={{ paddingLeft: '1.25rem', fontSize: '0.85rem', color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
           <li>提货码在哪里？—— 购买后，可在咸鱼聊天对话框或者您的订单详情中复制发货卡券码。</li>
           <li>提示无效提取码怎么办？—— 请确保复制的提取码没有包含空格或多余符号，建议一键复制。</li>
+          <li>提示无法访问 Google 激活链接？—— 提货前必须能访问 Google 激活页。请切换可访问的网络/代理后点击「重新检测网络」，通过后才可提货（提取码正确也不例外）。</li>
           <li>卡密无法使用？—— 提取到的卡密可直接点击“复制卡密”进行使用，如有问题请截屏并及时联系商家。</li>
         </ul>
       </div>
